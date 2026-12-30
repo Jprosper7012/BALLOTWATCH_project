@@ -1,0 +1,22 @@
+flowchart TB
+    Agent["Field agent"]
+    UI["React Native screens<br/>Login, assignment, capture, incidents"]
+    Domain["Domain layer<br/>validation, vote totals, workflow rules"]
+    Auth["Authentication and session manager"]
+    Capture["Device capability adapters<br/>camera, GPS, connectivity"]
+    Local[("Encrypted local store<br/>SQLite + secure key storage")]
+    Sync["Sync engine<br/>outbox, retry, idempotency"]
+    API["HTTPS API client"]
+    Backend["BallotWatch Next.js API"]
+    ServerDB[("PostgreSQL")]
+    Agent --> UI
+    UI --> Domain
+    UI --> Auth
+    UI --> Capture
+    UI --> Local
+    Domain --> Local
+    Local --> Sync
+    Auth --> API
+    Sync --> API
+    API --> Backend
+    Backend --> ServerDB

@@ -1,0 +1,69 @@
+flowchart TB
+    subgraph Channels["USER AND FIELD CHANNELS"]
+        Web["Web dashboard<br/>Situation room"]
+        Mobile["Mobile field app<br/>(planned)"]
+        USSD["USSD channel<br/>(planned)"]
+        SMS["SMS channel<br/>(planned)"]
+    end
+    subgraph Edge["SECURE APPLICATION EDGE"]
+        WAF["TLS / WAF / rate limits<br/>(deployment capability)"]
+        API["Next.js API layer<br/>validation + orchestration"]
+        Identity["Identity, sessions<br/>and server-side RBAC"]
+        Provider["USSD/SMS provider adapter<br/>(planned)"]
+    end
+    subgraph App["BALLOTWATCH MODULAR APPLICATION"]
+        Catalogue["Election and geography"]
+        Assignment["Agent assignments"]
+        Intake["Submission intake"]
+        Evidence["Evidence metadata<br/>and upload handling"]
+        OCR["OCR adapter / worker<br/>(planned)"]
+        Review["Human verification"]
+        Collation["Deterministic collation"]
+        Incident["Incident management"]
+        Reporting["Reports and read-only analytics"]
+        Sync["Offline sync and idempotency"]
+        Audit["Audit event service"]
+        Notify["Notification service"]
+    end
+    subgraph Persistence["PERSISTENCE AND OPERATIONS"]
+        DB[("PostgreSQL<br/>transactional records")]
+        Object[("Private object storage<br/>(planned)")]
+        Queue[("Durable queue / outbox<br/>(planned)")]
+        Obs["Logs, metrics and alerts<br/>(planned hardening)"]
+        Backup["Encrypted backup and recovery<br/>(deployment requirement)"]
+    end
+    Web --> WAF
+    Mobile -.-> WAF
+    USSD -.-> Provider
+    SMS -.-> Provider
+    Provider -.-> WAF
+    WAF --> API
+    API --> Identity
+    API --> Catalogue
+    API --> Assignment
+    API --> Intake
+    API --> Review
+    API --> Incident
+    API --> Reporting
+    API --> Sync
+    Intake --> Evidence
+    Evidence -.-> Object
+    Evidence -.-> Queue
+    Queue -.-> OCR
+    OCR -.-> Review
+    Review --> Collation
+    Catalogue --> DB
+    Assignment --> DB
+    Intake --> DB
+    Evidence --> DB
+    Review --> DB
+    Collation --> DB
+    Incident --> DB
+    Reporting --> DB
+    Sync --> DB
+    Audit --> DB
+    API --> Audit
+    Notify -.-> Queue
+    API -.-> Obs
+    DB -.-> Backup
+    Object -.-> Backup
