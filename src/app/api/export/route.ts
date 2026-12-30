@@ -29,28 +29,78 @@ const cell = (value: unknown) => {
 };
 
 export async function GET(req: Request) {
-  try {
-    const params = new URL(req.url).searchParams;
-    const type = params.get("type") ?? "overview";
-    const scopeValue = params.get("scope") ?? "National";
+try {
+  const params = new URL(req.url).searchParams;
+  const type = params.get("type") ?? "overview";
+  const scopeValue = params.get("scope") ?? "National";
 
-    if (!VALID_SCOPES.includes(scopeValue as ReportScope)) {
-      return Response.json(
-        { ok: false, error: "Unknown geographical scope." },
-        { status: 400 },
-      );
+  if (!VALID_SCOPES.includes(scopeValue as ReportScope)) {
+    return Response.json(
+      { ok: false, error: "Unknown geographical scope." },
+      { status: 400 },
+    );
+  }
+
+  const scope = scopeValue as ReportScope;
+
+  if (type === "audit" && scope !== "National") {
+    return Response.json(
+      {
+        ok: false,
+        error:
+          "Audit records cannot be geographically filtered. Select National.",
+      },
+      { status: 400 },
+    );
+  }
+
+  const original = await getDataset();
+  const d = filterDatasetByScope(original, scope);
+  const s = summary(d);
+
+  const puName = (id: string) =>
+    d.pollingUnits.find((p) => p.id === id)?.name ?? id;
+
+  let headers: string[] = [];
+  let rows: (string | number)[][] = [];
+  const filename = `${type}-${scope.toLowerCase().replaceAll(" ", "-")}`;
+
+  switch (type) {
+    case "overview":
+      headers = ["Metric", "Value", "Source / limitation"];
+      rows = [
+        ["Election", "2026 National Collation Simulation", "Simulated demonstration dataset"],
+        ["Generated at", new Date().toISOString(), "Server time"],
+        ["Total polling units", s.totalPUs, "Polling unit directory"],
+        ["Submissions received", s.submissionCount, "result_submissions"],
+        ["Polling units with submissions", s.reportingPUs, "Distinct polling units"],
+        ["Reporting coverage %", s.coverage.toFixed(1), "Reported / registered polling units"],
+        ["Approved for aggregation", s.includedApproved, "Eligible approved records only"],
+        ["Approved submissions withheld", s.withheldApproved, "Duplicate, invalid or incomplete records"],
+        ["Pending verification", s.pending, "Received, processing or awaiting verification"],
+        ["Disputed / rejected", s.disputed, "Retained for audit"],
+        ["Verified valid votes", s.votes, "Deterministic sum of eligible approved entries"],
+        ["Rejected votes", s.rejectedVotes, "Approved records included in collation"],
+        ["Documents ingested", s.documents, "Result sheet images"],
+        ["GPS observations", s.gpsRecords, "Confidential supporting evidence"],
+        ["Open incidents", s.openIncidents, "Aggregated incident statistics"],
+        ["Data source", "Independent agent observations (simulated)", "Not an official INEC result"],
+      ];
+      break;
+
+    case "results": {
+      const p = partyTotals(d);
+      headers = ["Party", "Abbreviation", "Approved votes", "Share %", "Basis"];
+      rows = p.map((x) => [
+        x.name,
+        x.abbreviation,
+        x.votes,
+        x.share.toFixed(2),
+        "Sum of eligible approved entries only",
+      ]);
+      rows.push(["TOTAL", "", s.votes, "100.00", "Deterministic collation"]);
+      break;
     }
-
-    const scope = scopeValue as ReportScope;
-
-    if (type === "audit" && scope !== "National") {
-      return Response.json(
-        {
-          ok: false,
-          error: "Audit records cannot be geographically filtered because they are not linked to polling units or states. Select National.",
-        },
-        { status: 400 },
-      );
     }
 
     const original = await getDataset();

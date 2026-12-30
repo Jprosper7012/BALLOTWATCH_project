@@ -7,6 +7,7 @@ export const STATUS_LABELS: Record<string, string> = {
   disputed: "Disputed",
   rejected: "Rejected",
   approved: "Approved for aggregation",
+  superseded: "Superseded by correction",
 };
 
 export const STATUS_TONES: Record<string, string> = {
@@ -18,6 +19,7 @@ export const STATUS_TONES: Record<string, string> = {
   awaiting_verification: "warn",
   disputed: "bad",
   rejected: "bad",
+  superseded: "neutral",
 };
 
 export const APPROVED = "approved";

@@ -8,6 +8,7 @@ import {
   timestamp,
   uuid,
   index,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 
 export const roles = pgTable("roles", {
@@ -129,12 +130,21 @@ export const resultSubmissions = pgTable(
     source: text("source").notNull().default("mobile"),
     syncStatus: text("sync_status").notNull().default("synced"),
     clientId: text("client_id"),
+    correctionOfId: uuid("correction_of_id"),
+    supersededById: uuid("superseded_by_id"),
+    supersededAt: timestamp("superseded_at", { withTimezone: true }),
     documentAttached: boolean("document_attached").notNull().default(false),
     submittedAt: timestamp("submitted_at", { withTimezone: true }).notNull(),
     receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("sub_pu_idx").on(t.pollingUnitId), index("sub_status_idx").on(t.status)],
+  (t) => [
+    index("sub_pu_idx").on(t.pollingUnitId),
+    index("sub_status_idx").on(t.status),
+    index("sub_correction_idx").on(t.correctionOfId),
+    index("sub_superseded_idx").on(t.supersededById),
+    uniqueIndex("sub_client_idx").on(t.clientId),
+  ],
 );
 
 export const resultEntries = pgTable(
@@ -183,6 +193,63 @@ export const verificationRecords = pgTable("verification_records", {
   previousStatus: text("previous_status"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const correctionRecords = pgTable(
+  "correction_records",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    reference: text("reference").notNull().unique(),
+    clientId: text("client_id").notNull().unique(),
+    requestHash: text("request_hash").notNull(),
+    originalSubmissionId: uuid("original_submission_id").notNull(),
+    previousSubmissionId: uuid("previous_submission_id").notNull(),
+    submissionId: uuid("submission_id"),
+    kind: text("kind").notNull().default("correction"),
+    status: text("status").notNull().default("pending"),
+    reason: text("reason").notNull(),
+    evidence: jsonb("evidence").$type<Record<string, unknown>>().notNull().default({}),
+    actorId: uuid("actor_id").notNull(),
+    actorName: text("actor_name").notNull(),
+    reviewerId: uuid("reviewer_id"),
+    reviewerName: text("reviewer_name"),
+    decision: text("decision"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    supersededByCorrectionId: uuid("superseded_by_correction_id"),
+    supersededAt: timestamp("superseded_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("correction_original_idx").on(t.originalSubmissionId),
+    index("correction_previous_idx").on(t.previousSubmissionId),
+    index("correction_submission_idx").on(t.submissionId),
+    index("correction_status_idx").on(t.status),
+  ],
+);
+
+export const correctionEvents = pgTable(
+  "correction_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    correctionId: uuid("correction_id").notNull(),
+    submissionId: uuid("submission_id"),
+    eventType: text("event_type").notNull(),
+    actorId: uuid("actor_id"),
+    actorName: text("actor_name").notNull(),
+    reviewerId: uuid("reviewer_id"),
+    reviewerName: text("reviewer_name"),
+    reason: text("reason").notNull(),
+    evidence: jsonb("evidence").$type<Record<string, unknown>>().notNull().default({}),
+    fromStatus: text("from_status"),
+    toStatus: text("to_status"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("correction_event_correction_idx").on(t.correctionId),
+    index("correction_event_submission_idx").on(t.submissionId),
+    index("correction_event_created_idx").on(t.createdAt),
+  ],
+);
 
 export const gpsObservations = pgTable("gps_observations", {
   id: uuid("id").primaryKey().defaultRandom(),

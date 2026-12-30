@@ -17,6 +17,49 @@ type Unit = {
 };
 
 type Agent = { id: string; name: string };
+type Queued = { clientId: string; kind: "result" | "incident"; payload: Record<string, unknown>; createdAt: string; status: "pending" | "synced" | "error"; message?: string; label: string };
+type SyncResponse = Record<string, unknown> & { reference?: string; duplicate?: boolean };
+
+class SyncRequestError extends Error {
+  constructor(message: string, public status: number, public code: string | null, public reference: string | null, public retryable: boolean) {
+    super(message);
+    this.name = "SyncRequestError";
+  }
+}
+
+const MAX_SYNC_ATTEMPTS = 3;
+const RETRYABLE_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+
+function normalizeQueue(value: unknown): Queued[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const normalized: Queued[] = [];
+  for (const candidate of value) {
+    if (!candidate || typeof candidate !== "object") continue;
+    const item = candidate as Partial<Queued>;
+    if (typeof item.clientId !== "string" || !item.clientId || (item.kind !== "result" && item.kind !== "incident") || !item.payload || typeof item.payload !== "object" || Array.isArray(item.payload)) continue;
+    if (seen.has(item.clientId)) continue;
+    seen.add(item.clientId);
+    normalized.push({
+      clientId: item.clientId,
+      kind: item.kind,
+      payload: { ...item.payload, clientId: item.clientId },
+      createdAt: typeof item.createdAt === "string" ? item.createdAt : new Date().toISOString(),
+      status: item.status === "synced" || item.status === "error" ? item.status : "pending",
+      message: typeof item.message === "string" ? item.message : undefined,
+      label: typeof item.label === "string" ? item.label : `${item.kind} · queued`,
+    });
+  }
+  return normalized;
+}
+
+function errorMessage(error: unknown) {
+  if (error instanceof SyncRequestError) {
+    if (error.code === "SYNC_CONFLICT") return `Conflict${error.reference ? ` · original ${error.reference}` : ""}: ${error.message} The original server record was not changed; review or discard this queued item.`;
+    return error.message;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
 
 type Queued = {
   clientId: string;
@@ -95,9 +138,41 @@ export function FieldConsole({
   const [description, setDescription] = useState("");
   const [locationShared, setLocationShared] = useState(false);
 
-  const storageKey=KEY+":"+(agents[0]?.id??"none");
-  useEffect(() => { const timer=setTimeout(()=>{try { setQueue(JSON.parse(localStorage.getItem(storageKey) ?? "[]")); } catch { setQueue([]); }},0); return ()=>clearTimeout(timer); }, [storageKey]);
-  const persist = (q: Queued[]) => { setQueue(q); localStorage.setItem(storageKey, JSON.stringify(q)); };
+const storageKey = agents[0]?.id
+  ? `${KEY}:${agents[0].id}`
+  : null;
+
+useEffect(() => {
+  const timeout = window.setTimeout(() => {
+    try {
+      const stored = storageKey
+        ? JSON.parse(localStorage.getItem(storageKey) ?? "[]")
+        : [];
+
+      setQueue(normalizeQueue(stored));
+    } catch {
+      setQueue([]);
+    }
+  }, 0);
+
+  return () => window.clearTimeout(timeout);
+}, [storageKey]);
+
+const persist = (q: Queued[]) => {
+  if (!storageKey) {
+    setToast("Sign in before saving the local queue.");
+    return;
+  }
+
+  const normalized = normalizeQueue(q);
+  setQueue(normalized);
+
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(normalized));
+  } catch {
+    setToast("The browser could not save the local queue. Keep this page open and try again.");
+  }
+};
   const unit = units.find((u) => u.id === unitId) ?? units[0];
 
   const total = Object.values(votes).reduce(
@@ -216,28 +291,88 @@ export function FieldConsole({
   const buildIncident = (): Queued => {
     const clientId = `incident-${crypto.randomUUID()}`;
     return { clientId, kind: "incident" as const, label: `${category} · ${unit.code}`, createdAt: new Date().toISOString(), status: "pending" as const,
-      payload: { pollingUnitId: unitId, category, severity, description, locationShared, occurredAt: new Date().toISOString() } };
+      payload: {
+        clientId,
+        pollingUnitId: unitId,
+        category,
+        severity,
+        description,
+        locationShared,
+        capturedOffline: !online,
+        occurredAt: new Date().toISOString(),
+      },
+    };
   };
 
-  const send = async (item: Queued) => {
+  const send = async (item: Queued): Promise<SyncResponse> => {
     const url =
       item.kind === "result"
         ? "/api/submissions"
         : "/api/incidents";
 
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(item.payload),
-    });
+    let lastError: unknown = new Error("Transmission failed");
 
-    const data = await res.json();
+    for (let attempt = 0; attempt < MAX_SYNC_ATTEMPTS; attempt += 1) {
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(item.payload),
+        });
 
-    if (!res.ok) {
-      throw new Error(data.error ?? "Transmission failed");
+        const parsed: unknown = await res.json().catch(() => null);
+
+        const data =
+          parsed && typeof parsed === "object" && !Array.isArray(parsed)
+            ? (parsed as SyncResponse)
+            : {};
+
+        if (!res.ok) {
+          throw new SyncRequestError(
+            String(data.error ?? `Transmission failed (HTTP ${res.status})`),
+            res.status,
+            typeof data.code === "string" ? data.code : null,
+            typeof data.reference === "string" ? data.reference : null,
+            RETRYABLE_STATUSES.has(res.status),
+          );
+        }
+
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new SyncRequestError(
+            "Server returned an invalid acknowledgement.",
+            res.status,
+            null,
+            null,
+            true,
+          );
+        }
+
+        return data;
+      } catch (error) {
+        const syncError =
+          error instanceof SyncRequestError
+            ? error
+            : new SyncRequestError(
+                error instanceof Error ? error.message : String(error),
+                0,
+                null,
+                null,
+                true,
+              );
+
+        if (!syncError.retryable || attempt === MAX_SYNC_ATTEMPTS - 1) {
+          throw syncError;
+        }
+
+        lastError = syncError;
+      }
+
+      await new Promise((resolve) =>
+        window.setTimeout(resolve, 250 * 2 ** attempt),
+      );
     }
 
-    return data;
+    throw lastError;
   };
 
   const uploadDocument = async (
@@ -272,131 +407,93 @@ export function FieldConsole({
     }
 
     setBusy(true);
+try {
+  const data = await send(item);
+
+  if (item.kind === "result" && documentFile) {
+    if (!data.id) {
+      setDocumentStatus("Upload not completed");
+      setToast(
+        "The result was acknowledged, but its submission ID was not returned. The document was not uploaded."
+      );
+      router.refresh();
+      return;
+    }
+
+    setDocumentStatus("Uploading document...");
 
     try {
-      const data = await send(item);
+      await uploadDocument(documentFile, data.id);
 
-      if (item.kind === "result" && documentFile) {
-        if (!data.id) {
-          setDocumentStatus("Upload not completed");
-          setToast(
-            "The result was acknowledged, but its submission ID was not returned. The document was not uploaded."
-          );
-          router.refresh();
-          return;
-        }
-
-        setDocumentStatus("Uploading document...");
-
-        try {
-          await uploadDocument(documentFile, data.id);
-
-          setDocumentStatus("Uploaded successfully");
-          setToast(
-            `Result ${data.reference ?? "acknowledged"} transmitted and document uploaded successfully.`
-          );
-
-          setDocumentFile(null);
-
-          const input = document.getElementById(
-            "ec8a-document"
-          ) as HTMLInputElement | null;
-
-          if (input) input.value = "";
-        } catch (error) {
-          setDocumentStatus("Upload failed · retry required");
-
-          setToast(
-            `Result ${data.reference ?? "acknowledged"} was submitted, but the document upload failed: ${String(error)}. Do not resubmit the result; its document needs a separate retry workflow.`
-          );
-
-          router.refresh();
-          return;
-        }
-      } else {
-        setToast(
-          `${item.kind === "result" ? "Result" : "Incident"} transmitted · ${data.reference ?? "acknowledged"}`
-        );
-      }
-
-      router.refresh();
-    } catch (error) {
+      setDocumentStatus("Uploaded successfully");
       setToast(
-        `Transmission failed, saved locally: ${String(error)}`
+        `Result ${data.reference ?? "acknowledged"} transmitted and document uploaded successfully.`
       );
 
-      persist([
-        {
-          ...item,
-          status: "error",
-          message: String(error),
-        },
-        ...queue,
-      ]);
+      setDocumentFile(null);
+
+      const input = document.getElementById(
+        "ec8a-document"
+      ) as HTMLInputElement | null;
+
+      if (input) input.value = "";
+    } catch (error) {
+      setDocumentStatus("Upload failed · retry required");
+      setToast(
+        `Result ${data.reference ?? "acknowledged"} was submitted, but the document upload failed: ${errorMessage(error)}. Retry the document upload separately.`
+      );
+    }
+  } else {
+    setToast(
+      `${item.kind === "result" ? "Result" : "Incident"} transmitted · ${data.reference ?? "acknowledged"}`
+    );
+  }
+
+  router.refresh();
+} catch (error) {
+  const message = errorMessage(error);
+
+  persist([
+    { ...item, status: "error", message },
+    ...queue.filter((queued) => queued.clientId !== item.clientId),
+  ]);
+
+  setToast(`Transmission failed, saved locally: ${message}`);
+}
     } finally {
       setBusy(false);
     }
   };
-
   const saveOffline = (item: Queued) => {
-    persist([item, ...queue]);
-
-    setToast(
-      "Saved in this browser's local storage. It has not yet been transmitted."
-    );
+    persist([item, ...queue.filter((queued) => queued.clientId !== item.clientId)]);
+    setToast("Saved to local browser queue (not encrypted). Distinct from a transmitted alert until sync acknowledgement.");
   };
-
   const syncAll = async () => {
     setBusy(true);
-
-    const pending = queue.filter((q) => q.status !== "synced");
-    let synced = 0;
-    let dupes = 0;
-
-    const next = [...queue];
-
-    for (const item of pending) {
-      try {
-        const data = await send(item);
-
-        const idx = next.findIndex(
-          (x) => x.clientId === item.clientId
-        );
-
-        if (idx !== -1) {
-          next[idx] = {
-            ...item,
-            status: "synced",
-            message: data.duplicate
-              ? "Duplicate prevented by idempotent client ID"
-              : `Acknowledged · ${data.reference ?? "server confirmed"}`,
-          };
+    try {
+      const pending = queue.filter((q) => q.status !== "synced");
+      let synced = 0, dupes = 0, failed = 0, conflicts = 0;
+      const next = [...queue];
+      for (const item of pending) {
+        try {
+          const data = await send(item);
+          const idx = next.findIndex((x) => x.clientId === item.clientId);
+          if (idx >= 0) next[idx] = { ...item, status: "synced", message: data.duplicate ? "Duplicate prevented by idempotent client ID" : `Acknowledged · ${data.reference ?? "received"}` };
+          if (data.duplicate) dupes += 1; else synced += 1;
+        } catch (error) {
+          const idx = next.findIndex((x) => x.clientId === item.clientId);
+          const message = errorMessage(error);
+          if (idx >= 0) next[idx] = { ...item, status: "error", message };
+          failed += 1;
+          if (error instanceof SyncRequestError && error.code === "SYNC_CONFLICT") conflicts += 1;
         }
-
-        if (data.duplicate) {
-          dupes++;
-        } else {
-          synced++;
-        }
-      } catch {
-        // Keep failed items in the queue for retry.
       }
+      persist(next.filter((x) => x.status !== "synced").concat(next.filter((x) => x.status === "synced")));
+      setToast(`Sync complete: ${synced} acknowledged, ${dupes} duplicates prevented, ${failed} need attention${conflicts ? ` (${conflicts} conflicts)` : ""}.`);
+      router.refresh();
+    } finally {
+      setBusy(false);
     }
-
-    persist(
-      next
-        .filter((x) => x.status !== "synced")
-        .concat(next.filter((x) => x.status === "synced"))
-    );
-
-    setToast(
-      `Sync complete: ${synced} acknowledged, ${dupes} duplicates prevented, ${
-        next.filter((x) => x.status !== "synced").length
-      } still pending.`
-    );
-
-    setBusy(false);
-    router.refresh();
   };
 
   if (!unit) {
@@ -802,131 +899,16 @@ export function FieldConsole({
 
       <div className="xl:col-span-2 space-y-4">
         <div className="card">
-          <div className="card-head">
-            <div>
-              <div className="card-title">
-                Synchronisation queue
-              </div>
-              <div className="card-sub">
-                Browser local storage · unique submission IDs
-              </div>
-            </div>
-
-            <Badge
-              tone={
-                queue.filter((q) => q.status !== "synced").length
-                  ? "warn"
-                  : "good"
-              }
-            >
-              {queue.filter((q) => q.status !== "synced").length} pending
-            </Badge>
-          </div>
-
+          <div className="card-head"><div><div className="card-title">Synchronisation queue</div><div className="card-sub">Local browser storage · unique submission IDs</div></div><Badge tone={queue.filter((q) => q.status !== "synced").length ? "warn" : "good"}>{queue.filter((q) => q.status !== "synced").length} pending</Badge></div>
           <div className="card-pad">
-            <button
-              className="btn btn-primary w-full mb-3"
-              onClick={syncAll}
-              disabled={
-                busy ||
-                !online ||
-                queue.filter((q) => q.status !== "synced").length === 0
-              }
-            >
-              <Icon name="check" size={14} />
-              Sync pending submissions
-            </button>
-
-            {queue.length === 0 && (
-              <div className="text-[11.5px] text-[var(--muted)] text-center py-5">
-                Queue empty. Offline entries will appear here.
-              </div>
-            )}
-
-            <div className="space-y-2 max-h-[330px] overflow-y-auto scroll-thin">
-              {queue.map((q) => (
-                <div
-                  key={q.clientId}
-                  className="border border-[var(--line)] rounded-md p-3"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11.5px] font-semibold truncate">
-                      {q.label}
-                    </span>
-
-                    <Badge
-                      tone={
-                        q.status === "synced"
-                          ? "good"
-                          : q.status === "error"
-                            ? "bad"
-                            : "warn"
-                      }
-                    >
-                      {q.status}
-                    </Badge>
-                  </div>
-
-                  <div className="mono text-[9.5px] text-[var(--muted)] mt-1.5 truncate">
-                    {q.clientId}
-                  </div>
-
-                  <div className="text-[10.5px] text-[var(--ink-2)] mt-1">
-                    {q.message ??
-                      (q.status === "pending"
-                        ? "Locally saved · not yet transmitted"
-                        : "")}
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            {queue.length > 0 && (
-              <button
-                className="btn btn-sm w-full mt-3"
-                disabled={busy}
-                onClick={() => persist([])}
-              >
-                Clear local queue
-              </button>
-            )}
+            <button className="btn btn-primary w-full mb-3" onClick={syncAll} disabled={busy || !online || queue.filter((q) => q.status !== "synced").length === 0}><Icon name="check" size={14} />Sync pending submissions</button>
+            {queue.length === 0 && <div className="text-[11.5px] text-[var(--muted)] text-center py-5">Queue empty. Offline entries will appear here.</div>}
+            <div className="space-y-2 max-h-[330px] overflow-y-auto scroll-thin">{queue.map((q) => <div key={q.clientId} className="border border-[var(--line)] rounded-md p-3"><div className="flex items-center justify-between gap-2"><span className="text-[11.5px] font-semibold truncate">{q.label}</span><Badge tone={q.status === "synced" ? "good" : q.status === "error" ? "bad" : "warn"}>{q.status}</Badge></div><div className="mono text-[9.5px] text-[var(--muted)] mt-1.5 truncate">{q.clientId}</div><div className="text-[10.5px] text-[var(--ink-2)] mt-1">{q.message ?? (q.status === "pending" ? "Locally saved · not yet transmitted" : "")}</div>{q.status === "error" && <button className="btn btn-sm mt-2" onClick={() => persist(queue.filter((queued) => queued.clientId !== q.clientId))}>Discard queued item</button>}</div>)}</div>
+            {queue.length > 0 && <button className="btn btn-sm w-full mt-3" onClick={() => persist([])}>Clear local queue</button>}
           </div>
         </div>
-
-        <div className="card card-pad">
-          <div className="eyebrow mb-3">
-            Offline-first architecture
-          </div>
-
-          <div className="space-y-2.5 text-[11.5px] text-[var(--ink-2)]">
-            {[
-              "Authenticated offline session — integration pending",
-              "Assigned polling unit directory — local data available",
-              "Browser local storage queue — not encrypted",
-              "Unique submission IDs and idempotent API requests",
-              "Server acknowledgement recorded after transmission",
-              "Automatic retry and conflict-resolution enhancements pending",
-              "Service workers and IndexedDB — future integration",
-              "Sensitive data retention controls — production requirement",
-            ].map((x) => (
-              <div key={x} className="flex gap-2">
-                <Icon
-                  name="check"
-                  size={13}
-                  className="text-[var(--accent)] mt-0.5 shrink-0"
-                />
-                {x}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div className="p-1">
-          <Note>
-            USSD and SMS gateway integration must be verified separately.
-            These channels are not equivalent to a verified result sheet.
-          </Note>
-        </div>
+        <div className="card card-pad"><div className="eyebrow mb-3">Offline-first architecture</div><div className="space-y-2.5 text-[11.5px] text-[var(--ink-2)]">{["Local browser queue (not encrypted at rest)", "Assigned polling unit directory cached in the page", "Unique client IDs and canonical payload fingerprints", "Idempotent retries with explicit conflict responses", "Server acknowledgement recorded before status update", "Manual retry and discard controls for failed items", "Production secure storage and session expiry remain pending"].map((x) => <div key={x} className="flex gap-2"><Icon name="check" size={13} className="text-[var(--accent)] mt-0.5 shrink-0" />{x}</div>)}</div></div>
+        <div className="p-1"><Note>USSD and SMS reporting connect to the same backend but are never treated as equivalent to a verified result sheet.</Note></div>
       </div>
     </div>
   );

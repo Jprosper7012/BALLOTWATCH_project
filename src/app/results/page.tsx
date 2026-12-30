@@ -19,11 +19,13 @@ export default async function ResultsPage() {
     <>
       <PageHeader eyebrow="Layer 1 · Actual results" title="Results collation" description="Mathematically deterministic aggregation of polling unit submissions approved for human verification. Observed, verified, unverified and projected figures are kept strictly separate." actions={<><Badge tone="good" dot>Approved records only</Badge><Link href="/api/export?type=results" className="btn"><Icon name="download" size={14} /> Export CSV</Link></>} />
 
+      {s.withheldApproved > 0 && <div className="mb-4"><Note tone="warn"><strong>{s.withheldApproved} approved submission{s.withheldApproved === 1 ? "" : "s"} withheld.</strong> Duplicate approved polling-unit results or arithmetic validation errors are excluded from vote totals pending correction; original records remain available for review.</Note></div>}
+
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mb-5">
-        <Stat label="Approved polling units" value={`${s.approved} / ${s.totalPUs}`} meta={`${(s.approved / s.totalPUs * 100).toFixed(1)}% of registered universe`} tone="good" />
+        <Stat label="Approved polling units" value={`${s.aggregatedPUs} / ${s.totalPUs}`} meta={`${(s.aggregatedPUs / s.totalPUs * 100).toFixed(1)}% of registered universe`} tone="good" />
         <Stat label="Verified valid votes" value={fmt(s.votes)} meta={`${fmt(s.rejectedVotes)} rejected ballots`} />
-        <Stat label="Total votes cast" value={fmt(s.totalVotesCast)} meta="From approved submissions" />
-        <Stat label="Withheld from collation" value={fmt(s.reportingPUs - s.approved)} meta={`${s.pending} pending · ${s.disputed} disputed/rejected`} tone="warn" />
+        <Stat label="Total votes cast" value={fmt(s.totalVotesCast)} meta="From approved records included in collation" />
+        <Stat label="Withheld from collation" value={fmt(Math.max(0, s.reportingPUs - s.aggregatedPUs))} meta={`${s.pending} pending · ${s.disputed} disputed/rejected${s.withheldApproved ? ` · ${s.withheldApproved} approved withheld` : ""}`} tone="warn" />
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 mb-4">
@@ -42,15 +44,16 @@ export default async function ResultsPage() {
         <Card title="Verified vs. unverified" sub="Separation of data states is a core integrity control" actions={<Badge tone="neutral">Lifecycle</Badge>}>
           <div className="space-y-4">
             {[
-              { label: "Approved for aggregation", value: counts.approved ?? 0, color: "var(--accent)", note: "Included in verified totals" },
-              { label: "Human-verified, not yet approved", value: counts.verified ?? 0, color: "#6bb79e", note: "Eligible after approval" },
-              { label: "Awaiting verification / processing", value: (counts.awaiting_verification ?? 0) + (counts.processing ?? 0), color: "var(--amber)", note: "Excluded from collation" },
-              { label: "Disputed / rejected", value: (counts.disputed ?? 0) + (counts.rejected ?? 0), color: "var(--red)", note: "Retained for audit" },
-              { label: "No submission received", value: s.missingPUs, color: "#c9d3ce", note: "Missing, not zero" },
+              { label: "Approved and included", value: s.includedApproved, denominator: s.submissionCount, color: "var(--accent)", note: "Included in verified totals" },
+              { label: "Approved but withheld", value: s.withheldApproved, denominator: s.submissionCount, color: "var(--amber)", note: "Excluded pending correction" },
+              { label: "Human-verified, not yet approved", value: counts.verified ?? 0, denominator: s.submissionCount, color: "#6bb79e", note: "Eligible after approval" },
+              { label: "Awaiting verification / processing", value: (counts.awaiting_verification ?? 0) + (counts.processing ?? 0), denominator: s.submissionCount, color: "var(--amber)", note: "Excluded from collation" },
+              { label: "Disputed / rejected", value: (counts.disputed ?? 0) + (counts.rejected ?? 0), denominator: s.submissionCount, color: "var(--red)", note: "Retained for audit" },
+              { label: "No submission received", value: s.missingPUs, denominator: s.totalPUs, color: "#c9d3ce", note: "Missing, not zero" },
             ].map((x) => (
               <div key={x.label}>
                 <div className="flex items-center justify-between text-[11.5px] mb-1.5"><span className="text-[var(--ink-2)]">{x.label}</span><span className="font-semibold tnum">{x.value}</span></div>
-                <Progress value={(x.value / s.totalPUs) * 100} color={x.color} />
+                <Progress value={(x.value / Math.max(1, x.denominator)) * 100} color={x.color} />
                 <div className="text-[10px] text-[var(--muted)] mt-1">{x.note}</div>
               </div>
             ))}
