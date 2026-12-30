@@ -1,0 +1,33 @@
+﻿flowchart TB
+    Citizen["Citizen / Field User"]
+    USSD["USSD Network / Aggregator"]
+    SMS["SMS Network / Aggregator"]
+    Adapter["Telecom Channel Gateway<br/>Provider adapters + callback authentication"]
+    USSDFlow["USSD Session Orchestrator"]
+    SMSIn["Inbound SMS Handler<br/>(optional, controlled keywords)"]
+    App["BallotWatch Application Services<br/>Validation â€¢ Authorization â€¢ Case workflow"]
+    API["Existing Next.js API layer<br/>Hardened channel endpoints"]
+    DB[("PostgreSQL Database")]
+    Queue[("Durable Notification Queue")]
+    Worker["SMS Notification Worker"]
+    Provider["Configured SMS Provider"]
+    Ops["Monitoring â€¢ Audit â€¢ Dead-letter review"]
+
+    Citizen --> USSD
+    Citizen --> SMS
+    USSD <--> Adapter
+    SMS --> Adapter
+    Adapter --> USSDFlow
+    Adapter --> SMSIn
+    USSDFlow --> App
+    SMSIn --> App
+    App --> API
+    API <--> DB
+    App --> Queue
+    Queue --> Worker
+    Worker --> Provider
+    Provider --> SMS
+    Adapter --> Ops
+    USSDFlow --> Ops
+    SMSIn --> Ops
+    Worker --> Ops
