@@ -19,7 +19,7 @@ export default async function ReportsPage() {
         <Stat label="Provenance included" value="Yes" meta="Source, time, verification status" tone="good" />
       </div>
       <div className="mb-4"><Note>All reports state their data source, generation time, verification status and relevant limitations. Reports based on partial reporting must not be represented as certified election outcomes.</Note></div>
-      <ReportsClient reports={reports} readOnly={role === "auditor" || role === "field_agent"} />
+      <ReportsClient role={role} reports={reports} readOnly={role === "auditor" || role === "field_agent"} />
     </>
   );
 }

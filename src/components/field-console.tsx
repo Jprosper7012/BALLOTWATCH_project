@@ -20,7 +20,7 @@ export function FieldConsole({ units, agents, parties }: { units: Unit[]; agents
   const [toast, setToast] = useState("");
   const [busy, setBusy] = useState(false);
   const [unitId, setUnitId] = useState(units[0]?.id ?? "");
-  const [agentId, setAgentId] = useState(agents[0]?.id ?? "");
+
   const [votes, setVotes] = useState<Record<string, string>>({});
   const [accreditation, setAccreditation] = useState("");
   const [rejected, setRejected] = useState("0");
@@ -32,8 +32,9 @@ export function FieldConsole({ units, agents, parties }: { units: Unit[]; agents
   const [description, setDescription] = useState("");
   const [locationShared, setLocationShared] = useState(false);
 
-  useEffect(() => { try { setQueue(JSON.parse(localStorage.getItem(KEY) ?? "[]")); } catch { setQueue([]); } }, []);
-  const persist = (q: Queued[]) => { setQueue(q); localStorage.setItem(KEY, JSON.stringify(q)); };
+  const storageKey=KEY+":"+(agents[0]?.id??"none");
+  useEffect(() => { const timer=setTimeout(()=>{try { setQueue(JSON.parse(localStorage.getItem(storageKey) ?? "[]")); } catch { setQueue([]); }},0); return ()=>clearTimeout(timer); }, [storageKey]);
+  const persist = (q: Queued[]) => { setQueue(q); localStorage.setItem(storageKey, JSON.stringify(q)); };
   const unit = units.find((u) => u.id === unitId) ?? units[0];
   const total = Object.values(votes).reduce((a, b) => a + (Number(b) || 0), 0);
 
@@ -46,7 +47,7 @@ export function FieldConsole({ units, agents, parties }: { units: Unit[]; agents
   const buildResult = () => {
     const clientId = `client-${crypto.randomUUID()}`;
     return { clientId, kind: "result" as const, label: `${unit.code} · result entry`, createdAt: new Date().toISOString(), status: "pending" as const,
-      payload: { clientId, pollingUnitId: unitId, agentId, agentName: agents.find((a) => a.id === agentId)?.name, votes: Object.fromEntries(parties.map((p) => [p.id, Number(votes[p.id] ?? 0) || 0])),
+      payload: { clientId, pollingUnitId: unitId, votes: Object.fromEntries(parties.map((p) => [p.id, Number(votes[p.id] ?? 0) || 0])),
         totalValidVotes: total, accreditation: Number(accreditation) || total + (Number(rejected) || 0), rejectedVotes: Number(rejected) || 0,
         observations, documentAttached: docCaptured, capturedOffline: !online, submittedAt: new Date().toISOString(), source: "mobile",
         latitude: gps?.lat, longitude: gps?.lon, accuracyM: gps?.accuracy } };
@@ -54,7 +55,7 @@ export function FieldConsole({ units, agents, parties }: { units: Unit[]; agents
   const buildIncident = () => {
     const clientId = `incident-${crypto.randomUUID()}`;
     return { clientId, kind: "incident" as const, label: `${category} · ${unit.code}`, createdAt: new Date().toISOString(), status: "pending" as const,
-      payload: { pollingUnitId: unitId, category, severity, description, locationShared, capturedOffline: !online, actor: agents.find((a) => a.id === agentId)?.name, occurredAt: new Date().toISOString() } };
+      payload: { pollingUnitId: unitId, category, severity, description, locationShared, occurredAt: new Date().toISOString() } };
   };
   const send = async (item: Queued) => {
     const url = item.kind === "result" ? "/api/submissions" : "/api/incidents";
@@ -69,7 +70,7 @@ export function FieldConsole({ units, agents, parties }: { units: Unit[]; agents
     catch (e) { setToast(`Transmission failed, saved locally: ${String(e)}`); persist([{ ...item, status: "error", message: String(e) }, ...queue]); }
     setBusy(false);
   };
-  const saveOffline = (item: Queued) => { persist([item, ...queue]); setToast("Saved to encrypted local queue. Distinct from a transmitted alert until sync acknowledgement."); };
+  const saveOffline = (item: Queued) => { persist([item, ...queue]); setToast("Saved to this browser local queue. Distinct from a transmitted alert until sync acknowledgement."); };
   const syncAll = async () => {
     setBusy(true);
     const pending = queue.filter((q) => q.status !== "synced");
@@ -103,7 +104,7 @@ export function FieldConsole({ units, agents, parties }: { units: Unit[]; agents
             {toast && <div className="note note-accent text-[11.5px]">{toast}</div>}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div><label className="field-label">Assigned polling unit</label><select className="select" value={unitId} onChange={(e) => { setUnitId(e.target.value); setGps(null); }}>{units.map((u) => <option key={u.id} value={u.id}>{u.name} · {u.code}</option>)}</select><div className="help mt-1.5">{unit.state} / {unit.lga} · registered {unit.lat.toFixed(4)}, {unit.lon.toFixed(4)}</div></div>
-              <div><label className="field-label">Reporting agent</label><select className="select" value={agentId} onChange={(e) => setAgentId(e.target.value)}>{agents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select><div className="help mt-1.5">Assignment scope enforced server-side</div></div>
+              <div><label className="field-label">Reporting account</label><div className="help">{agents[0]?.name ?? "Authenticated account"}</div></div>
             </div>
             {tab === "result" ? <>
               <div><div className="eyebrow mb-3">Party / candidate result figures</div><div className="grid grid-cols-2 sm:grid-cols-4 gap-3">{parties.map((p) => <div key={p.id}><label className="field-label">{p.abbreviation} votes</label><input className="input tnum" type="number" min="0" value={votes[p.id] ?? ""} placeholder="0" onChange={(e) => setVotes((v) => ({ ...v, [p.id]: e.target.value }))} /></div>)}</div><div className="text-[11px] text-[var(--muted)] mt-2">Party totals: <strong className="tnum text-[var(--ink)]">{total.toLocaleString()}</strong> — validated against declared valid votes on receipt.</div></div>

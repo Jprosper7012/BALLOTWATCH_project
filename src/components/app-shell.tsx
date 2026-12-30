@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
+import { permits, type Permission } from "../../auth-security/permissions";
 import { Icon } from "@/components/icons";
 
 type NavItem = { href: string; label: string; icon: string };
@@ -31,23 +32,16 @@ const GROUPS: { label: string; items: NavItem[] }[] = [
   ] },
 ];
 
-const ROLE_OPTIONS = [
-  ["super_administrator", "Super Administrator"],
-  ["verification_officer", "Verification Officer"],
-  ["data_analyst", "Data Analyst"],
-  ["situation_room_manager", "Situation Room Manager"],
-  ["field_agent", "Field Agent"],
-  ["auditor", "Auditor"],
-];
+
 
 export function AppShell({ children, role, notifications }: { children: ReactNode; role: string; notifications: { id: string; title: string; body: string; createdAt: string }[] }) {
   const pathname = usePathname();
-  const router = useRouter();
+
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [showNotifs, setShowNotifs] = useState(false);
   const [clock, setClock] = useState("");
-  const [busy, setBusy] = useState(false);
+
 
   useEffect(() => {
     const tick = () => setClock(new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Africa/Lagos" }));
@@ -55,17 +49,12 @@ export function AppShell({ children, role, notifications }: { children: ReactNod
     const t = setInterval(tick, 1000);
     return () => clearInterval(t);
   }, []);
-  useEffect(() => { setMobileOpen(false); setShowNotifs(false); }, [pathname]);
+  useEffect(() => { const timer=setTimeout(()=>{setMobileOpen(false);setShowNotifs(false);},0); return ()=>clearTimeout(timer); }, [pathname]);
 
   if (pathname === "/") return <>{children}</>;
 
   const current = GROUPS.flatMap((g) => g.items).find((i) => i.href === pathname)?.label ?? "Situation Room";
-  const changeRole = async (value: string) => {
-    setBusy(true);
-    await fetch("/api/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role: value }) });
-    setBusy(false);
-    router.refresh();
-  };
+
 
   return (
     <div className="min-h-screen">
@@ -82,7 +71,7 @@ export function AppShell({ children, role, notifications }: { children: ReactNod
         </Link>
 
         <nav className="flex-1 overflow-y-auto py-4 px-2.5 scroll-thin">
-          {GROUPS.map((g) => (
+          {GROUPS.map(g=>({...g,items:g.items.filter(item=>{ const permission:Permission=item.href==="/field"?"submit":item.href==="/verification"?"verify":item.href==="/audit"?"audit":item.href==="/agents"||item.href==="/settings"?"agents":item.href==="/reports"?"report":"read"; return permits(role,permission); })})).filter(g=>g.items.length>0).map((g) => (
             <div key={g.label} className="mb-5">
               <div className={`eyebrow text-[9.5px] text-[#648077] px-2.5 mb-2 ${collapsed ? "lg:hidden" : ""}`}>{g.label}</div>
               <div className="space-y-0.5">
@@ -121,11 +110,9 @@ export function AppShell({ children, role, notifications }: { children: ReactNod
             <div className="hidden xl:flex items-center gap-2 text-[11px] text-[var(--ink-2)] border border-[var(--line)] rounded-md px-2.5 py-1.5">
               <span className="live-dot" /><span className="font-medium">Live session</span><span className="mono text-[var(--muted)]">{clock} WAT</span>
             </div>
-            <div className="hidden md:flex items-center gap-2 border border-[var(--line)] rounded-md px-2.5 py-[5px]">
-              <span className="eyebrow text-[9px]">Acting as</span>
-              <select className="text-[11.5px] font-semibold bg-transparent outline-none cursor-pointer max-w-[190px]" value={role} onChange={(e) => changeRole(e.target.value)} disabled={busy}>
-                {ROLE_OPTIONS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-              </select>
+            <div className="flex items-center gap-2 border border-[var(--line)] rounded-md px-2.5 py-[5px]">
+              <span className="eyebrow text-[9px]">Signed in as</span>
+              <span className="text-xs font-semibold">{role.replaceAll("_"," ")}</span><button onClick={async()=>{ await fetch("/api/session",{method:"DELETE"}); window.location.replace(new URL("/login",window.location.origin).href); }}>Sign out</button>
             </div>
             <div className="relative">
               <button className="p-2 rounded-md border border-[var(--line)] text-[var(--ink-2)] hover:bg-[var(--canvas)] relative" onClick={() => setShowNotifs(!showNotifs)} aria-label="Notifications">

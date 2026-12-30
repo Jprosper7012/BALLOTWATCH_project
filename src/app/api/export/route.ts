@@ -1,12 +1,16 @@
+import { requireExport } from "../../../../auth-security/export-policy";
+import { securityEvents } from "../../../../auth-security/audit-view";
+import { protectedRoute } from "../../../../auth-security/guard";
 import { getDataset, fmt, STATUS_LABELS } from "@/lib/data";
 import { collationBy, partyTotals, summary, validationFlags } from "@/lib/analytics";
 
 export const dynamic = "force-dynamic";
 
-const cell = (v: unknown) => `"${String(v ?? "").replaceAll('"', '""')}"`;
+import { csvCell } from "../../../../auth-security/csv";
 
-export async function GET(req: Request) {
+async function handleRequest(req: Request) {
   const type = new URL(req.url).searchParams.get("type") ?? "overview";
+  await requireExport(type);
   const d = await getDataset();
   const s = summary(d);
   const puName = (id: string) => d.pollingUnits.find((p) => p.id === id)?.name ?? id;
@@ -56,7 +60,7 @@ export async function GET(req: Request) {
       break;
     case "audit":
       headers = ["Timestamp", "Actor", "Action", "Entity", "Entity ID", "Detail", "SHA-256 hash"];
-      rows = [...d.auditLogs].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()).map((x) => [x.createdAt.toISOString(), x.actor, x.action, x.entityType, x.entityId, x.detail, x.hash]);
+      rows = (await securityEvents()).map((x) => [x.createdAt.toISOString(), x.actor, x.action, "security", x.entityId, x.detail, x.hash]);
       break;
     case "agents":
       headers = ["Name", "Email", "Role", "Scope", "Status", "MFA", "Device", "Assignments", "Submissions"];
@@ -77,8 +81,12 @@ export async function GET(req: Request) {
     default:
       return Response.json({ ok: false, error: "Unknown export type" }, { status: 400 });
   }
-  const csv = [headers, ...rows].map((r) => r.map(cell).join(",")).join("\r\n");
+  const csv = [headers, ...rows].map((r) => r.map(csvCell).join(",")).join("\r\n");
   return new Response(`\uFEFF${csv}`, {
     headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="ballotwatch-${filename}.csv"` },
   });
 }
+
+const readExport=protectedRoute("read",async(req)=>handleRequest(req));
+const auditExport=protectedRoute("audit",async(req)=>handleRequest(req));
+export const GET=(req:Request)=>new URL(req.url).searchParams.get("type")==="audit"?auditExport(req):readExport(req);
