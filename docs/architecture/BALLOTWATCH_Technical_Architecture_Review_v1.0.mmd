@@ -1,0 +1,21 @@
+﻿flowchart TD
+    Request["Incoming request"]
+    Authenticate["Authenticate trusted identity / provider"]
+    Scope["Authorize role + election/geographic/assignment scope"]
+    Validate["Validate schema, size, state and idempotency key"]
+    Transaction["Database transaction"]
+    Domain["Apply domain state change"]
+    Audit["Write audit + outbox event"]
+    Commit["Commit transaction"]
+    Worker["Background worker / provider adapter"]
+    Result["Return safe response with request ID"]
+
+    Request --> Authenticate
+    Authenticate --> Scope
+    Scope --> Validate
+    Validate --> Transaction
+    Transaction --> Domain
+    Domain --> Audit
+    Audit --> Commit
+    Commit --> Worker
+    Commit --> Result
