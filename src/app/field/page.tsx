@@ -1,6 +1,7 @@
 import { getDataset, fmt } from "@/lib/data";
 import { summary } from "@/lib/analytics";
 import { PageHeader, Stat, Note } from "@/components/ui";
+import { principal } from "../../../auth-security/security";
 import { FieldConsole } from "@/components/field-console";
 
 export const dynamic = "force-dynamic";
@@ -8,12 +9,13 @@ export const dynamic = "force-dynamic";
 export default async function FieldPage() {
   const d = await getDataset();
   const s = summary(d);
-  const units = d.pollingUnits.slice(0, 24).map((p) => ({
+  const units = d.pollingUnits.map((p) => ({
     id: p.id, code: p.code, name: p.name,
     lga: d.lgas.find((x) => x.id === p.lgaId)?.name ?? "", state: d.states.find((x) => x.id === p.stateId)?.name ?? "",
     lat: p.latitude, lon: p.longitude,
   }));
-  const agents = d.users.filter((u) => u.roleId === "field_agent" && u.status === "active").map((u) => ({ id: u.id, name: u.name }));
+  const p=await principal();
+  const agents = p ? [{id:p.id,name:p.name}] : [];
   return (
     <>
       <PageHeader eyebrow="Application A · Field agent application" title="Field console" description="Offline-first polling unit data collection, GPS capture, result sheet ingestion, incident reporting and idempotent synchronisation." />

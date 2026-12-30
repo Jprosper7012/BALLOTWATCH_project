@@ -1,123 +1,201 @@
 import { randomUUID } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
+import { z } from "zod";
+
 import { db } from "@/db";
-import { incidentReports, incidentUpdates, notifications, syncQueue } from "@/db/schema";
-import { appendAudit, currentRole } from "@/lib/audit";
-import { SyncConflictError, isUniqueViolation, payloadFingerprint, storedReference, storedRequestHash } from "@/lib/sync";
+import {
+  incidentReports,
+  incidentUpdates,
+  notifications,
+  pollingUnits,
+  agentAssignments,
+  syncQueue,
+} from "@/db/schema";
 
-const STATUSES = ["reported", "acknowledged", "under_review", "resolved"];
+import { protectedRoute } from "../../../../auth-security/guard";
+import {
+  parseBody,
+  incidentSchema,
+  incidentUpdateSchema,
+  SecurityError,
+} from "../../../../auth-security/policy";
+import { securityAudit } from "../../../../auth-security/security";
 
-class IncidentValidationError extends Error {}
+import {
+  payloadFingerprint,
+  storedRequestHash,
+} from "@/lib/sync";
 
-function parseBoolean(value: unknown, field: string): boolean {
-  if (value === undefined) return false;
-  if (value === true || value === "true") return true;
-  if (value === false || value === "false") return false;
-  throw new IncidentValidationError(`${field} must be a boolean.`);
-}
+const incidentSyncSchema = incidentSchema.extend({
+  clientId: z.string().trim().min(1).max(100),
+  capturedOffline: z.boolean().default(false),
+});
 
-function parseOccurredAt(value: unknown): Date {
-  if (value === undefined || value === null || value === "") return new Date();
-  const parsed = new Date(String(value));
-  if (Number.isNaN(parsed.getTime())) throw new IncidentValidationError("occurredAt must be a valid date.");
-  return parsed;
-}
+export const POST = protectedRoute("incident", async (req, p) => {
+  const body = await parseBody(req, incidentSyncSchema);
+  const requestHash = payloadFingerprint(body);
+  const lockKey = `ballotwatch-sync:${body.clientId}`;
 
-function conflictResponse(reference: string | null, message = "Sync conflict: this clientId was already used for a different payload.") {
-  return Response.json({ ok: false, conflict: true, code: "SYNC_CONFLICT", error: message, reference }, { status: 409 });
-}
+  const result = await db.transaction(async (tx) => {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`
+    );
 
-export async function POST(req: Request) {
-  const parsed: unknown = await req.json().catch(() => null);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return Response.json({ ok: false, error: "Request body must be a JSON object." }, { status: 400 });
-  }
-  const body = parsed as Record<string, unknown>;
-  const clientId = String(body.clientId ?? "").trim();
-  if (!clientId) return Response.json({ ok: false, error: "clientId required for idempotent sync" }, { status: 400 });
-  const requestHash = payloadFingerprint({ ...body, clientId });
-  const lockKey = `ballotwatch-sync:${clientId}`;
-  try {
-    const locationShared = parseBoolean(body.locationShared, "locationShared");
-    const capturedOffline = parseBoolean(body.capturedOffline, "capturedOffline");
-    const occurredAt = parseOccurredAt(body.occurredAt);
-    const result = await db.transaction(async (tx) => {
-      // Use the same lock as result submissions to prevent cross-endpoint races.
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`);
-      const [existingSync] = await tx.select().from(syncQueue).where(eq(syncQueue.clientId, clientId)).limit(1);
-      if (existingSync) {
-        const reference = storedReference(existingSync.payload);
-        const [existing] = reference
-          ? await tx.select().from(incidentReports).where(eq(incidentReports.reference, reference)).limit(1)
-          : [];
-        if (existingSync.payload.kind !== "incident" || !existing || storedRequestHash(existingSync.payload) !== requestHash) {
-          throw new SyncConflictError(existing?.reference ?? reference);
-        }
-        return { duplicate: true as const, existing };
+    const [existing] = await tx
+      .select()
+      .from(syncQueue)
+      .where(eq(syncQueue.clientId, body.clientId))
+      .limit(1);
+
+    if (existing) {
+      const payload = existing.payload;
+
+      if (
+        payload.kind !== "incident" ||
+        payload.actorId !== p.id ||
+        storedRequestHash(payload) !== requestHash
+      ) {
+        throw new SecurityError(409, "Submission sync conflict.");
       }
 
-      const reference = `BW-INC-${randomUUID()}`;
-      const [created] = await tx.insert(incidentReports).values({
+      const [incident] = await tx
+        .select()
+        .from(incidentReports)
+        .where(eq(incidentReports.reference, String(payload.reference)))
+        .limit(1);
+
+      if (!incident) {
+        throw new SecurityError(409, "Unable to verify previous submission.");
+      }
+
+      return {
+        id: incident.id,
+        reference: incident.reference,
+        duplicate: true,
+      };
+    }
+
+    if (body.pollingUnitId) {
+      const [unit] = await tx
+        .select()
+        .from(pollingUnits)
+        .where(eq(pollingUnits.id, body.pollingUnitId))
+        .limit(1);
+
+      if (!unit) {
+        throw new SecurityError(400, "Unknown polling unit");
+      }
+    }
+
+    if (p.role === "field_agent") {
+      const [assignment] = await tx
+        .select()
+        .from(agentAssignments)
+        .where(
+          and(
+            eq(agentAssignments.userId, p.id),
+            eq(agentAssignments.pollingUnitId, body.pollingUnitId ?? ""),
+            eq(agentAssignments.status, "active"),
+            eq(agentAssignments.electionId, "sim-2026"),
+          )
+        )
+        .limit(1);
+
+      if (!assignment) {
+        throw new SecurityError(403, "Polling unit not assigned");
+      }
+    }
+
+    const reference = `BW-INC-${randomUUID()}`;
+
+    const [incident] = await tx
+      .insert(incidentReports)
+      .values({
         reference,
-        pollingUnitId: body.pollingUnitId ? String(body.pollingUnitId) : null,
-        category: String(body.category ?? "Other observation"),
-        severity: String(body.severity ?? "medium"),
-        description: String(body.description ?? "No description provided."),
+        agentId: p.id,
+        pollingUnitId: body.pollingUnitId ?? null,
+        category: body.category,
+        severity: body.severity,
+        description: body.description,
+        locationShared: body.locationShared,
+        occurredAt: body.occurredAt
+          ? new Date(body.occurredAt)
+          : new Date(),
         status: "reported",
-        locationShared,
-        occurredAt,
-      }).returning();
-      await tx.insert(incidentUpdates).values({ incidentId: created.id, actor: "Incident Desk", status: "reported", note: "Report received. Awaiting acknowledgement by authorised incident management personnel.", createdAt: new Date() });
-      await tx.insert(notifications).values({ channel: "in_app", title: "New incident report", body: `${reference} · ${created.category} recorded and classified.`, category: "incident", recipient: "situation_room_manager" });
-      await tx.insert(syncQueue).values({
-        clientId,
-        payload: { kind: "incident", reference, requestHash },
-        status: "synced",
-        attempts: 1,
-      });
-      return { duplicate: false as const, created };
+      })
+      .returning();
+
+    await tx.insert(incidentUpdates).values({
+      incidentId: incident.id,
+      actor: p.id,
+      status: "reported",
+      note: "Report received",
     });
 
-    if (result.duplicate) {
-      return Response.json({ ok: true, duplicate: true, reference: result.existing.reference, id: result.existing.id, message: "Client incident already acknowledged; duplicate prevented." });
+    await tx.insert(notifications).values({
+      title: "New incident",
+      body: reference,
+      category: "incident",
+      recipient: "situation_room_manager",
+    });
+
+    await tx.insert(syncQueue).values({
+      clientId: body.clientId,
+      payload: {
+        kind: "incident",
+        reference,
+        requestHash,
+        actorId: p.id,
+        capturedOffline: body.capturedOffline,
+      },
+      status: "synced",
+      attempts: 1,
+    });
+
+    await securityAudit(tx, p.id, "INCIDENT_REPORTED", incident.id);
+
+    return {
+      id: incident.id,
+      reference,
+      duplicate: false,
+    };
+  });
+
+  return Response.json({ ok: true, ...result });
+});
+
+export const PATCH = protectedRoute("manage_incident", async (req, p) => {
+  const body = await parseBody(req, incidentUpdateSchema);
+
+  await db.transaction(async (tx) => {
+    const [incident] = await tx
+      .update(incidentReports)
+      .set({
+        status: body.status,
+        assignedOfficer: p.id,
+        resolvedAt: body.status === "resolved" ? new Date() : null,
+      })
+      .where(eq(incidentReports.id, body.id))
+      .returning();
+
+    if (!incident) {
+      throw new SecurityError(404, "Incident not found");
     }
 
-    const created = result.created;
-    await appendAudit({ actor: String(body.actor ?? "Field agent"), action: "INCIDENT_REPORTED", entityType: "incident", entityId: created.reference, detail: `Category ${created.category}, severity ${created.severity}. Transmitted=${!capturedOffline}.` });
-    return Response.json({ ok: true, duplicate: false, reference: created.reference, id: created.id, status: created.status });
-  } catch (error) {
-    if (error instanceof SyncConflictError) return conflictResponse(error.reference, error.message);
-    if (error instanceof IncidentValidationError) return Response.json({ ok: false, error: error.message }, { status: 400 });
+    await tx.insert(incidentUpdates).values({
+      incidentId: incident.id,
+      actor: p.id,
+      status: body.status,
+      note: body.note ?? body.status,
+    });
 
-    if (isUniqueViolation(error)) {
-      const [existingSync] = await db.select().from(syncQueue).where(eq(syncQueue.clientId, clientId)).limit(1);
-      const reference = storedReference(existingSync?.payload);
-      const [existing] = reference
-        ? await db.select().from(incidentReports).where(eq(incidentReports.reference, reference)).limit(1)
-        : [];
-      if (existingSync && existing && existingSync.payload.kind === "incident" && storedRequestHash(existingSync.payload) === requestHash) {
-        return Response.json({ ok: true, duplicate: true, reference: existing.reference, id: existing.id, message: "Client incident already acknowledged; duplicate prevented." });
-      }
-      if (existingSync || existing) {
-        return conflictResponse(existing?.reference ?? reference, "Sync conflict: this clientId was already used for a different payload or an unverifiable legacy record.");
-      }
-    }
+    await securityAudit(
+      tx,
+      p.id,
+      "INCIDENT_UPDATED",
+      `${incident.id}:${body.status}`
+    );
+  });
 
-    throw error;
-  }
-}
-
-export async function PATCH(req: Request) {
-  const body = await req.json().catch(() => ({}));
-  const role = await currentRole();
-  if (role === "field_agent" || role === "auditor") return Response.json({ ok: false, error: "This role has read-only incident access." }, { status: 403 });
-  const status = String(body.status ?? "");
-  if (!STATUSES.includes(status)) return Response.json({ ok: false, error: "Invalid status" }, { status: 400 });
-  const [incident] = await db.select().from(incidentReports).where(eq(incidentReports.id, String(body.id))).limit(1);
-  if (!incident) return Response.json({ ok: false, error: "Incident not found" }, { status: 404 });
-  const actor = String(body.actor ?? "Situation Room Operator");
-  await db.update(incidentReports).set({ status, assignedOfficer: status === "reported" ? incident.assignedOfficer : actor, resolvedAt: status === "resolved" ? new Date() : null }).where(eq(incidentReports.id, incident.id));
-  await db.insert(incidentUpdates).values({ incidentId: incident.id, actor, status, note: String(body.note ?? `Status updated to ${status.replaceAll("_", " ")}.`) });
-  await appendAudit({ actor, action: `INCIDENT_${status.toUpperCase()}`, entityType: "incident", entityId: incident.reference, detail: `Incident status changed from ${incident.status} to ${status}. Response history appended.` });
-  return Response.json({ ok: true, status });
-}
+  return Response.json({ ok: true, status: body.status });
+});

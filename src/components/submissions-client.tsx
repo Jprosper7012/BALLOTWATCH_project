@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Badge, Note, Progress, StatusBadge } from "@/components/ui";
 import { Icon } from "@/components/icons";
 import { STATUS_LABELS } from "@/lib/format";
@@ -21,10 +21,10 @@ export function SubmissionsClient({ rows }: { rows: SubmissionRow[] }) {
   const [state, setState] = useState("all");
   const [selected, setSelected] = useState<SubmissionRow | null>(null);
   const states = [...new Set(rows.map((r) => r.state))].sort();
-  const filtered = useMemo(() => rows.filter((r) =>
+  const filtered = rows.filter((r) =>
     (status === "all" || r.status === status) && (state === "all" || r.state === state) &&
     `${r.reference} ${r.puName} ${r.puCode} ${r.agent}`.toLowerCase().includes(query.toLowerCase())
-  ), [rows, query, status, state]);
+   );
 
   return (
     <>

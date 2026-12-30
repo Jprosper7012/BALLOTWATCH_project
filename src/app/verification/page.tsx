@@ -2,6 +2,7 @@ import { getDataset, fmt } from "@/lib/data";
 import { validationFlags, summary } from "@/lib/analytics";
 import { PageHeader, Stat, Card } from "@/components/ui";
 import { VerificationClient, type ReviewRow } from "@/components/verification-client";
+import { principal } from "../../../auth-security/security";
 import { currentRole } from "@/lib/audit";
 
 export const dynamic = "force-dynamic";
@@ -10,10 +11,17 @@ export default async function VerificationPage() {
   const d = await getDataset();
   const role = await currentRole();
   const s = summary(d);
-  const officerName = role === "verification_officer" ? "Fatima Bello" : "Chidi Okafor";
-  const officer = d.users.find((u) => u.name === officerName && u.status === "active")
-    ?? d.users.find((u) => u.roleId === "verification_officer" && u.status === "active");
-  const pending = d.submissions.filter((x) => ["submitted", "received", "processing", "awaiting_verification", "verified"].includes(x.status));
+const officer = (await principal())?.name ?? "";
+
+const pending = d.submissions.filter((x) =>
+  [
+    "submitted",
+    "received",
+    "processing",
+    "awaiting_verification",
+    "verified",
+  ].includes(x.status)
+);
   const rows: ReviewRow[] = [...pending].sort((a, b) => a.submittedAt.getTime() - b.submittedAt.getTime()).map((sub) => {
     const pu = d.pollingUnits.find((p) => p.id === sub.pollingUnitId);
     const doc = d.documents.find((x) => x.submissionId === sub.id);

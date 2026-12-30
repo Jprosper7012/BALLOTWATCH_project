@@ -1,3 +1,4 @@
+import { principal } from "../../auth-security/security";
 import { createHash } from "node:crypto";
 import { desc } from "drizzle-orm";
 import { db } from "@/db";
@@ -27,7 +28,5 @@ export async function appendAudit(input: AuditInput) {
 }
 
 export async function currentRole() {
-  const { cookies } = await import("next/headers");
-  const store = await cookies();
-  return store.get("bw_role")?.value ?? "super_administrator";
+  return (await principal())?.role ?? "";
 }

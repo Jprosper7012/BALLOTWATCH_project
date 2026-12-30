@@ -1,0 +1,45 @@
+flowchart TB
+    subgraph U["Untrusted clients and providers"]
+      B["Browser"]
+      M["Mobile app"]
+      S["USSD / SMS provider"]
+      X["External integrations"]
+    end
+    subgraph E["Public edge"]
+      TLS["TLS ingress / WAF / rate limits"]
+    end
+    subgraph A["Application trust zone"]
+      AUTH["Trusted identity and session"]
+      API["Next.js application and API"]
+      POL["Server-side RBAC + assignment scope"]
+    end
+    subgraph D["Protected data zone"]
+      DB[("PostgreSQL")]
+      OBJ[("Private evidence storage")]
+      AUD[("Restricted / tamper-evident audit")]
+      BK["Encrypted backups"]
+    end
+    subgraph W["Restricted worker zone"]
+      JOB["Least-privilege job workers"]
+      OCR["OCR / malware scanning"]
+    end
+    MON["Central monitoring and alerting"]
+    B --> TLS
+    M --> TLS
+    S --> TLS
+    X --> TLS
+    TLS --> API
+    API <--> AUTH
+    API --> POL
+    POL --> DB
+    POL --> OBJ
+    API --> AUD
+    API --> JOB
+    JOB --> OCR
+    JOB --> DB
+    JOB --> OBJ
+    DB --> BK
+    OBJ --> BK
+    API --> MON
+    JOB --> MON
+    AUD --> MON
