@@ -1,25 +1,29 @@
+import { enforceUnitScope } from "../../../../auth-security/scope";
+import { pollingUnits } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { resultSubmissions, verificationRecords, notifications } from "@/db/schema";
-import { appendAudit, currentRole } from "@/lib/audit";
-
-const ALLOWED = ["approved", "verified", "disputed", "rejected", "awaiting_verification"];
-const VERIFY_ROLES = ["super_administrator", "verification_officer", "national_administrator", "lga_coordinator", "state_administrator"];
-
-export async function POST(req: Request) {
-  const body = await req.json().catch(() => ({}));
-  const role = await currentRole();
-  if (!VERIFY_ROLES.includes(role)) return Response.json({ ok: false, error: `Role '${role.replaceAll("_", " ")}' is not permitted to verify results. Separation of duties enforced.` }, { status: 403 });
-  const decision = String(body.decision ?? "");
-  const submissionId = String(body.submissionId ?? "");
-  if (!ALLOWED.includes(decision)) return Response.json({ ok: false, error: "Invalid decision" }, { status: 400 });
-  const [sub] = await db.select().from(resultSubmissions).where(eq(resultSubmissions.id, submissionId)).limit(1);
-  if (!sub) return Response.json({ ok: false, error: "Submission not found" }, { status: 404 });
-  const reason = String(body.reason ?? (decision === "approved" ? "Figures reconcile with result sheet and supporting records." : "Reviewer decision recorded."));
-  const officer = String(body.officer ?? "Chidi Okafor");
-  await db.update(resultSubmissions).set({ status: decision, updatedAt: new Date() }).where(eq(resultSubmissions.id, submissionId));
-  await db.insert(verificationRecords).values({ submissionId, officerName: officer, decision: decision === "approved" ? "approved_for_aggregation" : decision, reason, previousStatus: sub.status });
-  await db.insert(notifications).values({ channel: "in_app", title: `Verification: ${sub.reference}`, body: `Decision recorded: ${decision.replaceAll("_", " ")}. ${reason}`, category: "verification", recipient: "all" });
-  await appendAudit({ actor: officer, action: `RESULT_${decision.toUpperCase()}`, entityType: "submission", entityId: sub.reference, detail: `Review decision ${decision} from ${sub.status}; reason: ${reason}. Original submission retained.` });
-  return Response.json({ ok: true, status: decision });
-}
+import { protectedRoute } from "../../../../auth-security/guard";
+import { parseBody, verifySchema, SecurityError } from "../../../../auth-security/policy";
+import { securityAudit } from "../../../../auth-security/security";
+export const POST=protectedRoute("verify",async(req,p)=>{
+ const b=await parseBody(req,verifySchema);
+ const accepted=await db.transaction(async tx=>{
+  const [s]=await tx.select().from(resultSubmissions).where(eq(resultSubmissions.id,b.submissionId)).for("update");
+  if(!s) throw new SecurityError(404,"Submission not found");
+  const [unit]=await tx.select().from(pollingUnits).where(eq(pollingUnits.id,s.pollingUnitId));
+  if(!unit) throw new SecurityError(403,"Unknown polling unit");
+  enforceUnitScope(p,unit);
+  if(!s.agentId || s.agentId===p.id) {
+   await securityAudit(tx,p.id,"SELF_APPROVAL_DENIED",s.id); return false;
+  }
+  if(!["awaiting_verification","processing","disputed"].includes(s.status)) throw new SecurityError(409,"Submission is not reviewable");
+  const [updated]=await tx.update(resultSubmissions).set({status:b.decision,updatedAt:new Date()}).where(eq(resultSubmissions.id,s.id)).returning();
+  await tx.insert(verificationRecords).values({submissionId:s.id,officerId:p.id,officerName:p.name,decision:b.decision,reason:b.reason,previousStatus:s.status});
+  await tx.insert(notifications).values({title:"Verification: "+s.reference,body:b.decision,category:"verification"});
+  await securityAudit(tx,p.id,"RESULT_REVIEWED",updated.id+":"+b.decision);
+  return true;
+ });
+ if(!accepted) throw new SecurityError(403,"Cannot review own or unidentified submission");
+ return Response.json({ok:true,status:b.decision});
+});

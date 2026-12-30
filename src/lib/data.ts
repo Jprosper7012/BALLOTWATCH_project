@@ -1,3 +1,6 @@
+import { principal } from "../../auth-security/security";
+import { scopedDataset } from "../../auth-security/scoped-data";
+import { SecurityError } from "../../auth-security/policy";
 import { db } from "@/db";
 import * as s from "@/db/schema";
 import { ensureSeeded } from "@/lib/seed";
@@ -30,6 +33,8 @@ export type Dataset = {
 };
 
 export async function getDataset(): Promise<Dataset> {
+  const p=await principal();
+  if(!p) throw new SecurityError(401,"Sign in required");
   await ensureSeeded();
   const [
     roles, users, elections, parties, candidates, states, lgas, wards, pollingUnits,
@@ -48,11 +53,11 @@ export async function getDataset(): Promise<Dataset> {
     db.select().from(s.aggregationSnapshots), db.select().from(s.generatedReports),
     db.select().from(s.settings),
   ]);
-  return {
+  return scopedDataset({
     roles, users, elections, parties, candidates, states, lgas, wards, pollingUnits,
     assignments, submissions, entries, documents, ocrs, verifications, gps, incidents,
     incidentUpdates, notifications, syncQueue, auditLogs, snapshots, reports, settings,
-  };
+  },p);
 }
 
 export { STATUS_LABELS, STATUS_TONES, APPROVED, fmt, pct, fmtDate, timeAgo } from "@/lib/format";

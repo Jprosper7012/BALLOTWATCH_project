@@ -83,13 +83,13 @@ async function writeSeed() {
     const officerIds = [uid(), uid()];
     const agentIds = Array.from({ length: 8 }, () => uid());
     const users: (typeof s.users.$inferInsert)[] = [
-      { id: adminId, name: "Amina Yusuf", email: "admin@ballotwatch.ng", phone: "+234 803 100 0001", roleId: "super_administrator", status: "active", mfaEnabled: true, deviceId: "WEB-ADMIN-01", lastLogin: hoursAgo(0.4) },
-      { id: officerIds[0], name: "Chidi Okafor", email: "c.okafor@ballotwatch.ng", phone: "+234 803 100 0002", roleId: "verification_officer", status: "active", mfaEnabled: true, deviceId: "WEB-VER-01", lastLogin: hoursAgo(1.2) },
-      { id: officerIds[1], name: "Fatima Bello", email: "f.bello@ballotwatch.ng", phone: "+234 803 100 0003", roleId: "verification_officer", status: "active", mfaEnabled: true, deviceId: "WEB-VER-02", lastLogin: hoursAgo(2.1) },
-      { id: uid(), name: "Emeka Nwosu", email: "analyst@ballotwatch.ng", roleId: "data_analyst", status: "active", mfaEnabled: true, lastLogin: hoursAgo(0.8) },
-      { id: uid(), name: "Halima Sani", email: "situation@ballotwatch.ng", roleId: "situation_room_manager", status: "active", mfaEnabled: true, lastLogin: hoursAgo(0.2) },
-      { id: uid(), name: "Ibrahim Audu", email: "audit@ballotwatch.ng", roleId: "auditor", status: "active", mfaEnabled: true, lastLogin: hoursAgo(6) },
-      { id: uid(), name: "Grace Etim", email: "coord.rivers@ballotwatch.ng", roleId: "state_administrator", stateId: "RI", status: "active", mfaEnabled: true, lastLogin: hoursAgo(4) },
+      { id: adminId, name: "Amina Yusuf", email: "admin@ballotwatch.ng", phone: "+234 803 100 0001", roleId: "super_administrator", status: "active", mfaEnabled: false, deviceId: "WEB-ADMIN-01", lastLogin: hoursAgo(0.4) },
+      { id: officerIds[0], name: "Chidi Okafor", email: "c.okafor@ballotwatch.ng", phone: "+234 803 100 0002", roleId: "verification_officer", status: "active", mfaEnabled: false, deviceId: "WEB-VER-01", lastLogin: hoursAgo(1.2) },
+      { id: officerIds[1], name: "Fatima Bello", email: "f.bello@ballotwatch.ng", phone: "+234 803 100 0003", roleId: "verification_officer", status: "active", mfaEnabled: false, deviceId: "WEB-VER-02", lastLogin: hoursAgo(2.1) },
+      { id: uid(), name: "Emeka Nwosu", email: "analyst@ballotwatch.ng", roleId: "data_analyst", status: "active", mfaEnabled: false, lastLogin: hoursAgo(0.8) },
+      { id: uid(), name: "Halima Sani", email: "situation@ballotwatch.ng", roleId: "situation_room_manager", status: "active", mfaEnabled: false, lastLogin: hoursAgo(0.2) },
+      { id: uid(), name: "Ibrahim Audu", email: "audit@ballotwatch.ng", roleId: "auditor", status: "active", mfaEnabled: false, lastLogin: hoursAgo(6) },
+      { id: uid(), name: "Grace Etim", email: "coord.rivers@ballotwatch.ng", roleId: "state_administrator", stateId: "RI", status: "active", mfaEnabled: false, lastLogin: hoursAgo(4) },
     ];
     const agentNames = ["Tunde Balogun", "Ngozi Eze", "Yusuf Abdullahi", "Aisha Suleiman", "Tamuno Briggs", "Blessing Amadi", "Kabiru Musa", "Zainab Abubakar"];
     agentIds.forEach((id, i) => {
@@ -103,7 +103,7 @@ async function writeSeed() {
         stateId: st.id,
         lgaId: `${st.id}-L${(i % 3) + 1}`,
         status: i === 7 ? "suspended" : "active",
-        mfaEnabled: true,
+        mfaEnabled: false,
         deviceId: `MOB-AG-${String(i + 1).padStart(2, "0")}`,
         lastLogin: hoursAgo(0.5 + i * 0.7),
       });
@@ -423,6 +423,7 @@ async function writeSeed() {
 }
 
 export function ensureSeeded() {
+  if (process.env.NODE_ENV === "production") return Promise.resolve();
   if (!seedPromise) {
     seedPromise = writeSeed().catch((err) => {
       seedPromise = null;

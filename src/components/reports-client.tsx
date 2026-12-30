@@ -41,10 +41,19 @@ type Report = {
 export function ReportsClient({
   reports,
   readOnly,
+  role,
 }: {
   reports: Report[];
   readOnly: boolean;
+  role: string;
 }) {
+  const available = DATASETS.filter((d) =>
+    d.type === "audit"
+      ? ["super_administrator", "national_administrator"].includes(role)
+      : d.type === "agents"
+        ? role === "super_administrator"
+        : true
+  );
   const router = useRouter();
 
   const [type, setType] = useState("overview");
@@ -70,57 +79,62 @@ export function ReportsClient({
     }
 
     setBusy(true);
-    setToast("");
+const generate = async () => {
+  if (readOnly) {
+    setToast("Your current role cannot generate reports.");
+    return;
+  }
 
-    try {
-      const dataset = DATASETS.find((item) => item.type === type);
+  setBusy(true);
+  setToast("");
 
-      if (!dataset) {
-        throw new Error("Please select a valid report dataset.");
-      }
+  try {
+    const dataset = available.find((item) => item.type === type);
 
-      const response = await fetch("/api/reports", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          type,
-          title: title.trim(),
-          category: dataset.category,
-          format: "CSV",
-          scope,
-          generatedBy: "Situation Room Operator",
-        }),
-      });
-
-      const data = await response.json().catch(() => null);
-
-      if (!response.ok) {
-        throw new Error(data?.error ?? "Report generation failed.");
-      }
-
-      if (!data?.download) {
-        throw new Error("The report was registered, but no download URL was returned.");
-      }
-
-      setToast(
-        `${title.trim()} generated successfully. ${data.rowCount ?? 0} data rows registered.`,
-      );
-
-      router.refresh();
-
-      window.location.href = data.download;
-    } catch (error) {
-      setToast(
-        error instanceof Error
-          ? error.message
-          : "An unexpected error occurred while generating the report.",
-      );
-      setBusy(false);
+    if (!dataset) {
+      throw new Error("Please select a valid report dataset.");
     }
-  };
 
+    const response = await fetch("/api/reports", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        type,
+        title: title.trim(),
+        category: dataset.category,
+        format: "CSV",
+        scope,
+      }),
+    });
+
+    const data = await response.json().catch(() => null);
+
+    if (!response.ok) {
+      throw new Error(data?.error ?? "Report generation failed.");
+    }
+
+    if (!data?.download) {
+      throw new Error("No download URL was returned.");
+    }
+
+    setToast(
+      `${title.trim()} generated successfully. ${data.rowCount ?? 0} data rows registered.`
+    );
+
+    router.refresh();
+    window.location.href = data.download;
+  } catch (error) {
+    setToast(
+      error instanceof Error
+        ? error.message
+        : "An unexpected error occurred while generating the report."
+    );
+  } finally {
+    setBusy(false);
+  }
+};
   return (
     <>
       {toast && (
@@ -160,13 +174,13 @@ export function ReportsClient({
                   const nextType = event.target.value;
                   setType(nextType);
                   setTitle(
-                    DATASETS.find((item) => item.type === nextType)?.label ??
+                    available.find((item) => item.type === nextType)?.label ??
                       "Report",
                   );
                   setToast("");
                 }}
               >
-                {DATASETS.map((item) => (
+               {available.map((item) => (
                   <option key={item.type} value={item.type}>
                     {item.label}
                   </option>

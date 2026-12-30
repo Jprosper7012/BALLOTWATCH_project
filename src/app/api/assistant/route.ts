@@ -1,10 +1,13 @@
+import { questionSchema } from "../../../../auth-security/assistant-schema";
+import { parseBody } from "../../../../auth-security/policy";
+import { protectedRoute } from "../../../../auth-security/guard";
 import { getDataset, fmt } from "@/lib/data";
 import { summary, partyTotals, collationBy, incidentSummary, statusCounts, gpsSummary } from "@/lib/analytics";
 
 type Answer = { answer: string; metrics?: { label: string; value: string }[]; table?: { headers: string[]; rows: string[][] }; queries: string[]; note: string };
 
-export async function POST(req: Request) {
-  const body = await req.json().catch(() => ({}));
+async function handleRequest(req: Request) {
+  const body = await parseBody(req,questionSchema);
   const q = String(body.question ?? "").toLowerCase();
   const d = await getDataset();
   const s = summary(d);
@@ -82,3 +85,5 @@ export async function POST(req: Request) {
   }
   return Response.json({ ok: true, ...out, generatedAt: new Date().toISOString() });
 }
+
+export const POST=protectedRoute("read",async(req)=>handleRequest(req));

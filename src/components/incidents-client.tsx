@@ -29,7 +29,7 @@ export function IncidentsClient({ rows, readOnly }: { rows: IncidentRow[]; readO
   const detail = items.find((i) => i.id === selected);
   const update = async (id: string, status: string) => {
     setBusy(true);
-    const res = await fetch("/api/incidents", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, status, actor: "Situation Room Operator", note: `Status advanced to ${status.replaceAll("_", " ")} after human assessment.` }) });
+    const res = await fetch("/api/incidents", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, status, note: `Status advanced to ${status.replaceAll("_", " ")} after human assessment.` }) });
     const data = await res.json();
     setBusy(false);
     if (!res.ok) { setToast(data.error ?? "Update failed"); return; }

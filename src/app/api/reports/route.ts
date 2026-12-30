@@ -1,22 +1,20 @@
-﻿import { desc } from "drizzle-orm";
+import { desc } from "drizzle-orm";
+import { z } from "zod";
+
 import { db } from "@/db";
 import { generatedReports } from "@/db/schema";
-import { appendAudit, currentRole } from "@/lib/audit";
 import { GET as exportGet } from "@/app/api/export/route";
 
-export const dynamic = "force-dynamic";
+import { requireExport } from "../../../../auth-security/export-policy";
+import { protectedRoute } from "../../../../auth-security/guard";
+import {
+  parseBody,
+  reportSchema,
+  SecurityError,
+} from "../../../../auth-security/policy";
+import { securityAudit } from "../../../../auth-security/security";
 
-const TYPES = [
-  "overview",
-  "results",
-  "polling-units",
-  "submissions",
-  "incidents",
-  "audit",
-  "agents",
-  "gps",
-  "coverage",
-];
+export const dynamic = "force-dynamic";
 
 const SCOPES = [
   "National",
@@ -26,9 +24,12 @@ const SCOPES = [
   "FCT Abuja",
   "All LGAs",
   "Open cases",
-];
+] as const;
 
-const FORMATS = ["CSV"];
+const mergedReportSchema = reportSchema.extend({
+  scope: z.enum(SCOPES).default("National"),
+  title: z.string().trim().min(1).max(150),
+});
 
 function countCsvRecords(csv: string) {
   let records = 0;
@@ -55,153 +56,83 @@ function countCsvRecords(csv: string) {
   return Math.max(0, records - 1);
 }
 
-export async function GET() {
-  try {
-    const rows = await db
-      .select()
-      .from(generatedReports)
-      .orderBy(desc(generatedReports.generatedAt))
-      .limit(30);
+export const GET = protectedRoute("report", async (_req, p) => {
+  const rows = await db
+    .select()
+    .from(generatedReports)
+    .orderBy(desc(generatedReports.generatedAt))
+    .limit(30);
 
-    return Response.json({ ok: true, reports: rows });
-  } catch (error) {
-    console.error("Loading generated reports failed:", error);
+  const scopedRoles = [
+    "state_administrator",
+    "lga_coordinator",
+    "ward_coordinator",
+  ];
 
-    return Response.json(
-      { ok: false, error: "Unable to load generated reports." },
-      { status: 500 },
+  const reports = scopedRoles.includes(p.role)
+    ? rows.filter((r) => r.generatedBy === p.id)
+    : rows;
+
+  return Response.json({ ok: true, reports });
+});
+
+export const POST = protectedRoute("report", async (req, p) => {
+  const body = await parseBody(req, mergedReportSchema);
+
+  await requireExport(body.type);
+
+  if (body.type === "audit" && body.scope !== "National") {
+    throw new SecurityError(
+      400,
+      "Audit exports currently support National scope only.",
     );
   }
-}
 
-export async function POST(req: Request) {
-  try {
-    const body = await req.json().catch(() => null);
+  const params = new URLSearchParams({
+    type: body.type,
+    scope: body.scope,
+  });
 
-    if (!body || typeof body !== "object" || Array.isArray(body)) {
-      return Response.json(
-        { ok: false, error: "Invalid report request." },
-        { status: 400 },
-      );
-    }
+  const download = `/api/export?${params.toString()}`;
+  const exportUrl = new URL(download, req.url);
 
-    const type = String(body.type ?? "");
-    const scope = String(body.scope ?? "National");
-    const format = String(body.format ?? "CSV");
-    const title = String(body.title ?? "Situation room export").trim();
+  // Preserve the request headers for the authenticated export.
+  const exportResponse = await exportGet(
+    new Request(exportUrl, {
+      headers: req.headers,
+    }),
+  );
 
-    if (!TYPES.includes(type)) {
-      return Response.json(
-        { ok: false, error: "Unknown report dataset." },
-        { status: 400 },
-      );
-    }
+  if (!exportResponse.ok) {
+    return exportResponse;
+  }
 
-    if (!SCOPES.includes(scope)) {
-      return Response.json(
-        { ok: false, error: "Unknown report scope." },
-        { status: 400 },
-      );
-    }
+  const csv = await exportResponse.text();
+  const rowCount = countCsvRecords(csv);
 
-    if (!FORMATS.includes(format)) {
-      return Response.json(
-        { ok: false, error: "Unsupported report format." },
-        { status: 400 },
-      );
-    }
-
-    if (!title || title.length > 150) {
-      return Response.json(
-        { ok: false, error: "Report title must contain 1–150 characters." },
-        { status: 400 },
-      );
-    }
-
-    if (type === "audit" && scope !== "National") {
-      return Response.json(
-        {
-          ok: false,
-          error: "Audit exports currently support National scope only.",
-        },
-        { status: 400 },
-      );
-    }
-
-    const role = await currentRole();
-
-    if (role === "auditor" || role === "field_agent") {
-      return Response.json(
-        {
-          ok: false,
-          error: "Report generation is not available for this role.",
-        },
-        { status: 403 },
-      );
-    }
-
-    const download = `/api/export?type=${encodeURIComponent(type)}&scope=${encodeURIComponent(scope)}`;
-
-    const exportUrl = new URL(download, req.url);
-    const exportResponse = await exportGet(new Request(exportUrl));
-
-    if (!exportResponse.ok) {
-      const errorData = await exportResponse.json().catch(() => null);
-
-      return Response.json(
-        {
-          ok: false,
-          error: errorData?.error ?? "Unable to generate the report export.",
-        },
-        { status: exportResponse.status },
-      );
-    }
-
-    const csv = await exportResponse.text();
-    const rowCount = countCsvRecords(csv);
-
-    const generatedBy = String(
-      body.generatedBy ?? "Situation Room Operator",
-    ).slice(0, 150);
-
-    const [row] = await db
+  const row = await db.transaction(async (tx) => {
+    const [report] = await tx
       .insert(generatedReports)
       .values({
-        title,
-        category: String(body.category ?? "Situation summary").slice(0, 100),
-        format,
-        scope,
-        generatedBy,
+        title: body.title,
+        category: body.category,
+        format: body.format,
+        scope: body.scope,
+        generatedBy: p.id,
         rowCount,
         status: "ready",
       })
       .returning();
 
-    await appendAudit({
-      actor: generatedBy,
-      action: "REPORT_GENERATED",
-      entityType: "report",
-      entityId: row.id,
-      detail: `${title} generated in ${format} format from the ${type} dataset for ${scope} scope. Export contains ${rowCount} data rows.`,
-    });
+    await securityAudit(tx, p.id, "REPORT_GENERATED", report.id);
 
-    return Response.json({
-      ok: true,
-      id: row.id,
-      rowCount,
-      download,
-    });
-  } catch (error) {
-    console.error("Report generation failed:", error);
+    return report;
+  });
 
-    return Response.json(
-      {
-        ok: false,
-        error: error instanceof Error
-          ? error.message
-          : "Report generation failed.",
-      },
-      { status: 500 },
-    );
-  }
-}
+  return Response.json({
+    ok: true,
+    id: row.id,
+    rowCount,
+    download,
+  });
+});

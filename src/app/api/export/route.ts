@@ -1,4 +1,7 @@
-﻿import { getDataset, fmt, STATUS_LABELS } from "@/lib/data";
+import { requireExport } from "../../../../auth-security/export-policy";
+import { securityEvents } from "../../../../auth-security/audit-view";
+import { protectedRoute } from "../../../../auth-security/guard";
+import { getDataset, fmt, STATUS_LABELS } from "@/lib/data";
 import { collationBy, partyTotals, summary, validationFlags } from "@/lib/analytics";
 import { filterDatasetByScope, type ReportScope } from "@/lib/report-scope";
 
@@ -276,3 +279,7 @@ export async function GET(req: Request) {
     );
   }
 }
+
+const readExport=protectedRoute("read",async(req)=>handleRequest(req));
+const auditExport=protectedRoute("audit",async(req)=>handleRequest(req));
+export const GET=(req:Request)=>new URL(req.url).searchParams.get("type")==="audit"?auditExport(req):readExport(req);

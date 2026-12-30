@@ -1,4 +1,4 @@
-﻿import { getDataset } from "@/lib/data";
+import { getDataset } from "@/lib/data";
 import { currentRole } from "@/lib/audit";
 import { PageHeader, Stat, Note } from "@/components/ui";
 import { ReportsClient } from "@/components/reports-client";
@@ -53,19 +53,16 @@ export default async function ReportsPage() {
           tone="good"
         />
       </div>
+<div className="mb-4">
+  <Note>
+    All reports state their data source, generation time, verification
+    status and relevant limitations. Reports based on partial reporting
+    must not be represented as certified election outcomes.
+  </Note>
+</div>
 
-      <div className="mb-4">
-        <Note>
-          All reports state their data source, generation time, verification
-          status and relevant limitations. Reports based on partial reporting
-          must not be represented as certified election outcomes.
-        </Note>
-      </div>
-
-      <ReportsClient
-        reports={reports}
-        readOnly={role === "auditor" || role === "field_agent"}
-      />
-    </>
-  );
-}
+<ReportsClient
+  role={role}
+  reports={reports}
+  readOnly={role === "auditor" || role === "field_agent"}
+/>

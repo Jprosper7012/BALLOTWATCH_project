@@ -1,25 +1,17 @@
-import { db } from "@/db";
-import { auditLogs } from "@/db/schema";
-import { createHash } from "node:crypto";
-import { NextResponse } from "next/server";
-
-const VALID = ["super_administrator", "verification_officer", "data_analyst", "situation_room_manager", "field_agent", "auditor"];
-
-export async function POST(req: Request) {
-  const body = await req.json().catch(() => ({}));
-  const role = String(body.role ?? "");
-  if (!VALID.includes(role)) return Response.json({ ok: false, error: "Unknown role" }, { status: 400 });
-  const res = NextResponse.json({ ok: true, role });
-  res.cookies.set("bw_role", role, { path: "/", maxAge: 60 * 60 * 8, sameSite: "lax" });
-  try {
-    await db.insert(auditLogs).values({
-      actor: "Session operator",
-      action: "ROLE_CONTEXT_SWITCHED",
-      entityType: "session",
-      entityId: role,
-      detail: `Operator context switched to ${role.replaceAll("_", " ")} (demonstration session control).`,
-      hash: createHash("sha256").update(`${Date.now()}|${role}|session`).digest("hex"),
-    });
-  } catch { /* audit best effort */ }
-  return res;
+import { z } from "zod";
+import { beginLogin, finishLogin, signOut } from "../../../../auth-security/auth";
+import { checkOrigin, principal } from "../../../../auth-security/security";
+import { loginSchema, factorSchema, parseBody, errorResponse } from "../../../../auth-security/policy";
+export const runtime="nodejs";
+export async function GET() { const p=await principal(); return Response.json(p ? {ok:true,user:p} : {ok:false},{status:p?200:401}); }
+export async function POST(req:Request) {
+ try {
+  await checkOrigin(req);
+  const b=await parseBody(req,z.union([loginSchema,factorSchema]));
+  if("code" in b) {await finishLogin(b.code);return Response.json({ok:true});}
+  await beginLogin(b.email,b.password);return Response.json({ok:true,challenge:true});
+ } catch(e) {return errorResponse(e);}
+}
+export async function DELETE(req:Request) {
+ try {await checkOrigin(req);await signOut();return Response.json({ok:true});} catch(e) {return errorResponse(e);}
 }

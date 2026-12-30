@@ -31,7 +31,7 @@ export function VerificationClient({ rows, role, officer }: { rows: ReviewRow[];
   const decide = async (decision: string) => {
     if (!selected) return;
     setBusy(true);
-    const res = await fetch("/api/verification", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ submissionId: selected.id, decision, reason, officer }) });
+    const res = await fetch("/api/verification", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ submissionId: selected.id, decision, reason }) });
     const data = await res.json();
     setBusy(false);
     if (!res.ok) { setToast(data.error ?? "Decision failed"); return; }
@@ -44,7 +44,7 @@ export function VerificationClient({ rows, role, officer }: { rows: ReviewRow[];
 
   return (
     <>
-      <div className="mb-4"><Note tone={allowed ? "accent" : "warn"}>{allowed ? <><strong>Separation of duties.</strong> The submitting agent cannot approve their own result. Each decision records the officer, reason, previous status and a hash-chained audit event; disputed records remain accessible to auditors.</> : <><strong>Read-only context.</strong> Your current role ({role.replaceAll("_", " ")}) cannot make verification decisions. Switch to Verification Officer or Super Administrator in the top bar to exercise the workflow.</>}</Note></div>
+      <div className="mb-4"><Note tone={allowed ? "accent" : "warn"}>{allowed ? <><strong>Separation of duties.</strong> The submitting agent cannot approve their own result. Each decision records the officer, reason, previous status and a hash-chained audit event; disputed records remain accessible to auditors.</> : <><strong>Read-only context.</strong> Your current role ({role.replaceAll("_", " ")}) cannot make verification decisions. Sign in with an authorized verification account to review submissions.</>}</Note></div>
       {toast && <div className="mb-4 flex items-center justify-between card card-pad !py-3 text-[12px] text-[var(--accent)] font-medium"><span className="flex items-center gap-2"><Icon name="check" size={15} />{toast}</span><button onClick={() => setToast("")} className="text-[var(--muted)]"><Icon name="close" size={14} /></button></div>}
       <div className="grid grid-cols-1 xl:grid-cols-5 gap-4">
         <section className="card xl:col-span-2">
