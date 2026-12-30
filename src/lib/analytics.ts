@@ -1,6 +1,6 @@
 import type { Dataset } from "@/lib/data";
 import { pct } from "@/lib/data";
-import { aggregateCollation, aggregationSubmissions, resultArithmeticIssues } from "@/lib/collation";
+import { aggregateCollation, aggregationSubmissions, isCurrentApprovedSubmission, resultArithmeticIssues } from "@/lib/collation";
 import type { CollationLevel, CollationRow } from "@/lib/collation";
 
 export type { CollationLevel, CollationRow } from "@/lib/collation";
@@ -13,7 +13,7 @@ export function entriesFor(d: Dataset, submissionId: string) {
 }
 
 export function approvedSubmissions(d: Dataset) {
-  return d.submissions.filter((x) => x.status === "approved");
+  return d.submissions.filter(isCurrentApprovedSubmission);
 }
 
 export function partyTotals(d: Dataset, subs = aggregationSubmissions(d)): PartyTotal[] {

@@ -18,6 +18,8 @@ export type Dataset = {
   documents: (typeof s.resultDocuments.$inferSelect)[];
   ocrs: (typeof s.ocrExtractions.$inferSelect)[];
   verifications: (typeof s.verificationRecords.$inferSelect)[];
+  corrections: (typeof s.correctionRecords.$inferSelect)[];
+  correctionEvents: (typeof s.correctionEvents.$inferSelect)[];
   gps: (typeof s.gpsObservations.$inferSelect)[];
   incidents: (typeof s.incidentReports.$inferSelect)[];
   incidentUpdates: (typeof s.incidentUpdates.$inferSelect)[];
@@ -33,7 +35,7 @@ export async function getDataset(): Promise<Dataset> {
   await ensureSeeded();
   const [
     roles, users, elections, parties, candidates, states, lgas, wards, pollingUnits,
-    assignments, submissions, entries, documents, ocrs, verifications, gps, incidents,
+    assignments, submissions, entries, documents, ocrs, verifications, corrections, correctionEvents, gps, incidents,
     incidentUpdates, notifications, syncQueue, auditLogs, snapshots, reports, settings,
   ] = await Promise.all([
     db.select().from(s.roles), db.select().from(s.users), db.select().from(s.elections),
@@ -42,6 +44,7 @@ export async function getDataset(): Promise<Dataset> {
     db.select().from(s.agentAssignments), db.select().from(s.resultSubmissions),
     db.select().from(s.resultEntries), db.select().from(s.resultDocuments),
     db.select().from(s.ocrExtractions), db.select().from(s.verificationRecords),
+    db.select().from(s.correctionRecords), db.select().from(s.correctionEvents),
     db.select().from(s.gpsObservations), db.select().from(s.incidentReports),
     db.select().from(s.incidentUpdates), db.select().from(s.notifications),
     db.select().from(s.syncQueue), db.select().from(s.auditLogs),
@@ -50,7 +53,7 @@ export async function getDataset(): Promise<Dataset> {
   ]);
   return {
     roles, users, elections, parties, candidates, states, lgas, wards, pollingUnits,
-    assignments, submissions, entries, documents, ocrs, verifications, gps, incidents,
+    assignments, submissions, entries, documents, ocrs, verifications, corrections, correctionEvents, gps, incidents,
     incidentUpdates, notifications, syncQueue, auditLogs, snapshots, reports, settings,
   };
 }

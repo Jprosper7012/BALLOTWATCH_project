@@ -2,18 +2,31 @@ export type CollationLevel = "polling-unit" | "ward" | "lga" | "state" | "nation
 
 export type CollationSubmission = {
   id: string;
+  electionId?: string;
   pollingUnitId: string;
   status: string;
   accreditation: number;
   totalValidVotes: number;
   rejectedVotes: number;
   totalVotesCast: number;
+  correctionOfId?: string | null;
+  supersededById?: string | null;
+  supersededAt?: unknown;
 };
 
 export type CollationEntry = {
   submissionId: string;
   partyId: string;
   votes: number;
+};
+
+export type CollationCorrection = {
+  id: string;
+  originalSubmissionId: string;
+  previousSubmissionId: string;
+  submissionId: string | null;
+  kind?: string;
+  status: string;
 };
 
 export type CollationDataset = {
@@ -31,6 +44,7 @@ export type CollationDataset = {
   }[];
   submissions: CollationSubmission[];
   entries: CollationEntry[];
+  corrections?: CollationCorrection[];
 };
 
 export type CollationRow = {
@@ -126,6 +140,106 @@ export function resultArithmeticIssues(
 
 type Ancestry = { wardId: string; lgaId: string; stateId: string };
 
+export function isCurrentApprovedSubmission(submission: CollationSubmission) {
+  return submission.status === "approved" && !submission.supersededAt && !submission.supersededById;
+}
+
+function correctionCollationIssues(d: CollationDataset, submissionsById: Map<string, CollationSubmission>) {
+  const issues = new Map<string, string[]>();
+  const add = (submissionId: string | undefined, message: string) => {
+    if (!submissionId) return;
+    const rows = issues.get(submissionId) ?? [];
+    rows.push(message);
+    issues.set(submissionId, rows);
+  };
+  const corrections = d.corrections ?? [];
+  const bySubmission = new Map<string, CollationCorrection>();
+  const duplicateSubmissionLinks = new Set<string>();
+  const approvedByPrevious = new Map<string, CollationCorrection[]>();
+  for (const correction of corrections) {
+    if (correction.submissionId) {
+      if (bySubmission.has(correction.submissionId)) duplicateSubmissionLinks.add(correction.submissionId);
+      else bySubmission.set(correction.submissionId, correction);
+    }
+    if (correction.status === "approved" && correction.kind !== "correction_request") {
+      const rows = approvedByPrevious.get(correction.previousSubmissionId) ?? [];
+      rows.push(correction);
+      approvedByPrevious.set(correction.previousSubmissionId, rows);
+    }
+  }
+
+  for (const correction of corrections) {
+    const previous = submissionsById.get(correction.previousSubmissionId);
+    const original = submissionsById.get(correction.originalSubmissionId);
+    const corrected = correction.submissionId ? submissionsById.get(correction.submissionId) : undefined;
+    if (!previous || !original || (correction.submissionId && !corrected)) {
+      add(previous?.id ?? correction.previousSubmissionId, "Correction link is invalid or incomplete; affected approved records are withheld.");
+      add(corrected?.id, "Correction link is invalid or incomplete; affected approved records are withheld.");
+      continue;
+    }
+    if (previous.pollingUnitId !== original.pollingUnitId || previous.electionId !== original.electionId) {
+      add(previous.id, "Correction link crosses election or polling-unit boundaries.");
+      add(corrected?.id, "Correction link crosses election or polling-unit boundaries.");
+    }
+    if (correction.kind !== "correction_request" && !correction.submissionId) {
+      add(previous.id, "Correction record is missing its corrected submission; record withheld.");
+    }
+    if (correction.kind === "correction_request" && correction.submissionId) {
+      add(corrected?.id ?? previous.id, "Correction request is incorrectly linked to a corrected submission.");
+    }
+    if (!corrected) continue;
+    if (corrected.correctionOfId !== correction.previousSubmissionId) {
+      add(corrected.id, "Corrected submission does not link to the correction's target record.");
+    }
+    if (corrected.pollingUnitId !== previous.pollingUnitId || corrected.electionId !== previous.electionId) {
+      add(corrected.id, "Corrected submission crosses election or polling-unit boundaries.");
+    }
+    if (correction.status === "approved") {
+      if (corrected.status !== "approved") {
+        add(previous.id, "An approved correction is not backed by a current approved submission.");
+      }
+      if (previous.status !== "superseded" || previous.supersededById !== corrected.id || !previous.supersededAt) {
+        add(previous.id, "Approved correction does not have matching supersession metadata on its target.");
+        add(corrected.id, "Approved correction does not have matching supersession metadata on its target.");
+      }
+    }
+    if ((correction.status === "pending" || correction.status === "rejected") && corrected.status === "approved") {
+      add(corrected.id, "Correction submission is approved without an approved correction decision.");
+    }
+    if (correction.status === "superseded" && corrected.status !== "superseded") {
+      add(corrected.id, "Superseded correction record has inconsistent submission metadata.");
+    }
+  }
+
+  for (const submissionId of duplicateSubmissionLinks) {
+    add(submissionId, "Multiple correction records link to the same corrected submission; ambiguity is withheld.");
+    const correction = bySubmission.get(submissionId);
+    if (correction) add(correction.previousSubmissionId, "Multiple correction records link to the same corrected submission; ambiguity is withheld.");
+  }
+
+  for (const [previousId, rows] of approvedByPrevious) {
+    if (rows.length < 2) continue;
+    add(previousId, "Multiple approved corrections target the same record; ambiguity is withheld.");
+    for (const correction of rows) {
+      const corrected = correction.submissionId ? submissionsById.get(correction.submissionId) : undefined;
+      if (corrected?.status === "approved") add(corrected.id, "Multiple approved corrections target the same record; ambiguity is withheld.");
+    }
+  }
+
+  for (const submission of d.submissions) {
+    if (submission.status === "approved" && (submission.supersededAt || submission.supersededById)) {
+      add(submission.id, "Approved status conflicts with supersession metadata; record withheld.");
+    }
+    if (submission.status === "approved" && submission.correctionOfId) {
+      const correction = bySubmission.get(submission.id);
+      if (!correction || correction.status !== "approved") {
+        add(submission.id, "Approved correction submission has no approved linked correction record; record withheld.");
+      }
+    }
+  }
+  return issues;
+}
+
 function makeContext(d: CollationDataset) {
   const pollingUnitsById = new Map(d.pollingUnits.map((pu) => [pu.id, pu]));
   const wardsById = new Map(d.wards.map((ward) => [ward.id, ward]));
@@ -138,6 +252,8 @@ function makeContext(d: CollationDataset) {
     entriesBySubmission.set(entry.submissionId, entries);
   }
 
+  const submissionsById = new Map(d.submissions.map((submission) => [submission.id, submission]));
+  const correctionIssues = correctionCollationIssues(d, submissionsById);
   const approvedByPollingUnit = new Map<string, CollationSubmission[]>();
   for (const submission of d.submissions) {
     if (submission.status !== "approved") continue;
@@ -163,7 +279,7 @@ function makeContext(d: CollationDataset) {
   for (const submission of d.submissions) {
     if (submission.status !== "approved") continue;
     const pu = pollingUnitsById.get(submission.pollingUnitId);
-    const issues: string[] = [];
+    const issues: string[] = [...(correctionIssues.get(submission.id) ?? [])];
     if (!pu) {
       issues.push("Polling unit not found; approved result withheld from collation.");
     } else {
@@ -198,7 +314,7 @@ function makeContext(d: CollationDataset) {
 export function aggregationSubmissions(d: CollationDataset): CollationSubmission[] {
   const context = makeContext(d);
   return d.submissions.filter((submission) =>
-    submission.status === "approved" && (context.issuesBySubmission.get(submission.id)?.length ?? 0) === 0,
+    isCurrentApprovedSubmission(submission) && (context.issuesBySubmission.get(submission.id)?.length ?? 0) === 0,
   );
 }
 
@@ -235,7 +351,7 @@ export function aggregateCollation(d: CollationDataset, level: CollationLevel): 
   const context = makeContext(d);
   const includedIds = new Set(
     d.submissions
-      .filter((submission) => submission.status === "approved" && (context.issuesBySubmission.get(submission.id)?.length ?? 0) === 0)
+      .filter((submission) => isCurrentApprovedSubmission(submission) && (context.issuesBySubmission.get(submission.id)?.length ?? 0) === 0)
       .map((submission) => submission.id),
   );
   const partyIds = new Set(d.parties.map((party) => party.id));

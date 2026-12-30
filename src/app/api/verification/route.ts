@@ -2,6 +2,7 @@ import { desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import {
   auditLogs,
+  correctionRecords,
   notifications,
   pollingUnits,
   resultEntries,
@@ -62,6 +63,11 @@ export async function POST(req: Request) {
 
       const [sub] = await tx.select().from(resultSubmissions).where(eq(resultSubmissions.id, submissionId)).limit(1).for("update");
       if (!sub) throw new VerificationError("Submission not found", 404);
+
+      const [linkedCorrection] = await tx.select().from(correctionRecords).where(eq(correctionRecords.submissionId, sub.id)).limit(1);
+      if (sub.correctionOfId || linkedCorrection) {
+        throw new VerificationError("Correction submissions must be reviewed through the correction workflow.", 409);
+      }
 
       const [pu] = await tx.select().from(pollingUnits).where(eq(pollingUnits.id, sub.pollingUnitId)).limit(1);
       if (!pu) throw new VerificationError("Polling unit not found", 409);
