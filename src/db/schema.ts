@@ -8,6 +8,7 @@ import {
   timestamp,
   uuid,
   index,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
 
 export const roles = pgTable("roles", {
@@ -133,7 +134,11 @@ export const resultSubmissions = pgTable(
     receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("sub_pu_idx").on(t.pollingUnitId), index("sub_status_idx").on(t.status)],
+  (t) => [
+    index("sub_pu_idx").on(t.pollingUnitId),
+    index("sub_status_idx").on(t.status),
+    uniqueIndex("sub_client_idx").on(t.clientId),
+  ],
 );
 
 export const resultEntries = pgTable(

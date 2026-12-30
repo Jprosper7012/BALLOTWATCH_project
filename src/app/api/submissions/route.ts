@@ -1,14 +1,73 @@
+import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
-import { resultSubmissions, resultEntries, resultDocuments, ocrExtractions, gpsObservations, pollingUnits, syncQueue, notifications } from "@/db/schema";
+import {
+  resultSubmissions,
+  resultEntries,
+  resultDocuments,
+  ocrExtractions,
+  gpsObservations,
+  pollingUnits,
+  syncQueue,
+  notifications,
+  parties as partyTable,
+} from "@/db/schema";
 import { appendAudit } from "@/lib/audit";
+
+class SubmissionValidationError extends Error {}
+
+function parseNonNegativeInteger(value: unknown, field: string): number {
+  if (value === undefined) return 0;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new SubmissionValidationError(`${field} must be a non-negative integer.`);
+  }
+  return value;
+}
+
+function parseOptionalNonNegativeInteger(value: unknown, field: string): number | null {
+  if (value === undefined) return null;
+  return parseNonNegativeInteger(value, field);
+}
+
+function parseBoolean(value: unknown): boolean {
+  return value === true || value === "true";
+}
+
+function parseDate(value: unknown): Date {
+  if (value === undefined || value === null || value === "") return new Date();
+  const parsed = new Date(String(value));
+  if (Number.isNaN(parsed.getTime())) {
+    throw new SubmissionValidationError("submittedAt must be a valid date.");
+  }
+  return parsed;
+}
+
+function parseCoordinate(value: unknown, field: string, min: number, max: number): number | null {
+  if (value === undefined) return null;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
+    throw new SubmissionValidationError(`${field} must be a number between ${min} and ${max}.`);
+  }
+  return value;
+}
+
+function parseAccuracy(value: unknown): number | null {
+  if (value === undefined) return null;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    throw new SubmissionValidationError("accuracyM must be a non-negative number.");
+  }
+  return value;
+}
 
 function distanceM(aLat: number, aLon: number, bLat: number, bLon: number) {
   const R = 6371000;
   const dLat = ((bLat - aLat) * Math.PI) / 180;
   const dLon = ((bLon - aLon) * Math.PI) / 180;
-  const x = Math.sin(dLat / 2) ** 2 + Math.cos((aLat * Math.PI) / 180) * Math.cos((bLat * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
+  const x = Math.sin(dLat / 2) ** 2 + Math.cos(aLat * Math.PI / 180) * Math.cos(bLat * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(x));
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && (error as { code?: string }).code === "23505";
 }
 
 export async function GET() {
@@ -17,70 +76,202 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
-  const body = await req.json().catch(() => ({}));
-  const clientId = String(body.clientId ?? "");
-  if (!clientId) return Response.json({ ok: false, error: "clientId required for idempotent sync" }, { status: 400 });
-  const [existing] = await db.select().from(syncQueue).where(eq(syncQueue.clientId, clientId)).limit(1);
-  if (existing) {
-    const prior = await db.select().from(resultSubmissions).where(eq(resultSubmissions.clientId, clientId)).limit(1);
-    return Response.json({ ok: true, duplicate: true, reference: prior[0]?.reference ?? null, message: "Client submission already acknowledged; duplicate prevented." });
+  const body = await req.json().catch(() => ({})) as Record<string, unknown>;
+  const clientId = String(body.clientId ?? "").trim();
+  if (!clientId) {
+    return Response.json({ ok: false, error: "clientId required for idempotent sync" }, { status: 400 });
   }
-  const pollingUnitId = String(body.pollingUnitId ?? "");
-  const [pu] = await db.select().from(pollingUnits).where(eq(pollingUnits.id, pollingUnitId)).limit(1);
-  if (!pu) return Response.json({ ok: false, error: "Unknown polling unit" }, { status: 400 });
-  const votes: Record<string, number> = body.votes && typeof body.votes === "object" ? body.votes : {};
-  const partyVotes = ["APC", "PDP", "LP", "NNPP"].map((p) => ({ party: p, votes: Math.max(0, Math.round(Number(votes[p] ?? 0))) }));
-  const computed = partyVotes.reduce((a, b) => a + b.votes, 0);
-  const declaredValid = body.totalValidVotes != null ? Math.max(0, Math.round(Number(body.totalValidVotes))) : computed;
-  const rejected = Math.max(0, Math.round(Number(body.rejectedVotes ?? 0)));
-  const accreditation = Math.max(0, Math.round(Number(body.accreditation ?? declaredValid + rejected)));
-  const doc = Boolean(body.documentAttached);
-  const reference = `BW-SUB-${String(Date.now()).slice(-6)}`;
-  const submittedAt = body.submittedAt ? new Date(String(body.submittedAt)) : new Date();
-  const [created] = await db.insert(resultSubmissions).values({
-    reference,
-    electionId: "sim-2026",
-    pollingUnitId,
-    agentId: body.agentId ? String(body.agentId) : null,
-    status: doc ? "awaiting_verification" : "processing",
-    accreditation,
-    totalValidVotes: declaredValid,
-    rejectedVotes: rejected,
-    totalVotesCast: declaredValid + rejected,
-    observations: String(body.observations ?? ""),
-    source: String(body.source ?? "mobile"),
-    syncStatus: Boolean(body.capturedOffline) ? "offline_synced" : "synced",
-    clientId,
-    documentAttached: doc,
-    submittedAt,
-  }).returning();
-  await db.insert(resultEntries).values(partyVotes.map((p) => ({ submissionId: created.id, partyId: p.party, votes: p.votes, extractedVotes: doc ? p.votes : null, confidence: doc ? 0.93 : null })));
-  if (doc) {
-    const [document] = await db.insert(resultDocuments).values({
-      submissionId: created.id,
-      fileName: `EC8A_${pu.code.replaceAll("/", "-")}.jpg`,
-      mimeType: "image/jpeg",
-      fileSize: 1_240_000,
-      quality: "good",
-      templateId: "EC8A",
-      storagePath: `sim-2026/documents/${reference}.jpg`,
-      uploadedAt: submittedAt,
-    }).returning();
-    await db.insert(ocrExtractions).values({ documentId: document.id, submissionId: created.id, engine: "Hybrid OCR + Vision", confidence: 0.93, extractedData: Object.fromEntries(partyVotes.map((p) => [p.party, p.votes])), status: "completed", processedAt: new Date() });
-  }
-  if (body.latitude != null && body.longitude != null) {
-    const lat = Number(body.latitude), lon = Number(body.longitude);
-    const accuracy = Number(body.accuracyM ?? 12);
-    const dist = distanceM(lat, lon, pu.latitude, pu.longitude);
-    await db.insert(gpsObservations).values({
-      submissionId: created.id, latitude: lat, longitude: lon, accuracyM: accuracy, distanceM: Math.round(dist),
-      permissionStatus: "granted",
-      verificationStatus: accuracy > 50 ? "low_accuracy" : dist > 250 ? "outside_boundary" : "within_boundary",
-      deviceId: String(body.deviceId ?? "MOB-FIELD-01"), observedAt: submittedAt,
+
+  try {
+    const result = await db.transaction(async (tx) => {
+      const [existing] = await tx.select().from(resultSubmissions).where(eq(resultSubmissions.clientId, clientId)).limit(1);
+      if (existing) {
+        return { duplicate: true as const, reference: existing.reference };
+      }
+
+      const pollingUnitId = String(body.pollingUnitId ?? "").trim();
+      const [pu] = await tx.select().from(pollingUnits).where(eq(pollingUnits.id, pollingUnitId)).limit(1);
+      if (!pu) {
+        throw new SubmissionValidationError("Unknown polling unit");
+      }
+
+      const partyRows = await tx.select().from(partyTable);
+      const rawVotes = body.votes;
+      if (rawVotes === undefined || rawVotes === null || typeof rawVotes !== "object" || Array.isArray(rawVotes)) {
+        throw new SubmissionValidationError("votes must be an object keyed by party ID.");
+      }
+      const votes = rawVotes as Record<string, unknown>;
+      const partyIds = new Set(partyRows.map((party) => party.id));
+      const unknownParties = Object.keys(votes).filter((id) => !partyIds.has(id));
+      if (unknownParties.length) {
+        throw new SubmissionValidationError(`Unknown party ID(s): ${unknownParties.join(", ")}`);
+      }
+
+      const partyVotes = partyRows.map((party) => ({
+        party: party.id,
+        votes: parseNonNegativeInteger(votes[party.id], `${party.id} votes`),
+      }));
+      const computedValid = partyVotes.reduce((sum, entry) => sum + entry.votes, 0);
+
+      const declaredValid = parseOptionalNonNegativeInteger(body.totalValidVotes, "totalValidVotes") ?? computedValid;
+      if (declaredValid !== computedValid) {
+        throw new SubmissionValidationError(`Party totals (${computedValid}) do not reconcile with total valid votes (${declaredValid}).`);
+      }
+
+      const rejected = parseNonNegativeInteger(body.rejectedVotes, "rejectedVotes");
+      const totalCast = declaredValid + rejected;
+      const declaredCast = parseOptionalNonNegativeInteger(body.totalVotesCast, "totalVotesCast");
+      if (declaredCast !== null && declaredCast !== totalCast) {
+        throw new SubmissionValidationError(`Valid + rejected votes (${totalCast}) do not equal total votes cast (${declaredCast}).`);
+      }
+
+      const accreditation = parseOptionalNonNegativeInteger(body.accreditation, "accreditation") ?? totalCast;
+      if (totalCast > pu.registeredVoters) {
+        throw new SubmissionValidationError(`Over-voting detected: total votes cast (${totalCast}) exceeds registered voters (${pu.registeredVoters}).`);
+      }
+      if (accreditation < totalCast) {
+        throw new SubmissionValidationError(`Accreditation figure (${accreditation}) is lower than total votes cast (${totalCast}).`);
+      }
+      if (accreditation > pu.registeredVoters) {
+        throw new SubmissionValidationError(`Accreditation figure (${accreditation}) exceeds registered voters (${pu.registeredVoters}).`);
+      }
+
+      const latitude = parseCoordinate(body.latitude, "latitude", -90, 90);
+      const longitude = parseCoordinate(body.longitude, "longitude", -180, 180);
+      if ((latitude === null) !== (longitude === null)) {
+        throw new SubmissionValidationError("latitude and longitude must be provided together.");
+      }
+      const accuracy = parseAccuracy(body.accuracyM);
+      const documentAttached = parseBoolean(body.documentAttached);
+      const capturedOffline = parseBoolean(body.capturedOffline);
+      const submittedAt = parseDate(body.submittedAt);
+      const reference = `BW-SUB-${randomUUID()}`;
+
+      const [created] = await tx.insert(resultSubmissions).values({
+        reference,
+        electionId: "sim-2026",
+        pollingUnitId,
+        agentId: body.agentId ? String(body.agentId) : null,
+        status: documentAttached ? "awaiting_verification" : "processing",
+        accreditation,
+        totalValidVotes: declaredValid,
+        rejectedVotes: rejected,
+        totalVotesCast: totalCast,
+        observations: String(body.observations ?? ""),
+        source: String(body.source ?? "mobile"),
+        syncStatus: capturedOffline ? "offline_synced" : "synced",
+        clientId,
+        documentAttached,
+        submittedAt,
+      }).returning();
+
+      await tx.insert(resultEntries).values(partyVotes.map((entry) => ({
+        submissionId: created.id,
+        partyId: entry.party,
+        votes: entry.votes,
+        // Demonstration extraction values; real OCR integration is a later task.
+        extractedVotes: documentAttached ? entry.votes : null,
+        confidence: documentAttached ? 0.93 : null,
+      })));
+
+      if (documentAttached) {
+        // Demonstration document metadata; real object storage is a later task.
+        const [document] = await tx.insert(resultDocuments).values({
+          submissionId: created.id,
+          fileName: `EC8A_${pu.code.replaceAll("/", "-")}.jpg`,
+          mimeType: "image/jpeg",
+          fileSize: 1_240_000,
+          quality: "good",
+          templateId: "EC8A",
+          storagePath: `sim-2026/documents/${reference}.jpg`,
+          uploadedAt: submittedAt,
+        }).returning();
+        await tx.insert(ocrExtractions).values({
+          documentId: document.id,
+          submissionId: created.id,
+          engine: "Hybrid OCR + Vision",
+          confidence: 0.93,
+          extractedData: Object.fromEntries(partyVotes.map((entry) => [entry.party, entry.votes])),
+          status: "completed",
+          processedAt: new Date(),
+        });
+      }
+
+      if (latitude !== null && longitude !== null) {
+        const dist = distanceM(latitude, longitude, pu.latitude, pu.longitude);
+        await tx.insert(gpsObservations).values({
+          submissionId: created.id,
+          latitude,
+          longitude,
+          accuracyM: accuracy ?? 12,
+          distanceM: Math.round(dist),
+          permissionStatus: "granted",
+          verificationStatus: (accuracy ?? 12) > 50 ? "low_accuracy" : dist > 250 ? "outside_boundary" : "within_boundary",
+          deviceId: String(body.deviceId ?? "MOB-FIELD-01"),
+          observedAt: submittedAt,
+        });
+      }
+
+      await tx.insert(syncQueue).values({
+        clientId,
+        payload: { reference, capturedOffline, document: documentAttached },
+        status: "synced",
+        attempts: 1,
+      });
+      await tx.insert(notifications).values({
+        channel: "in_app",
+        title: "Submission received",
+        body: `${reference} from ${pu.name} acknowledged by the server.`,
+        category: "submission",
+        recipient: "all",
+      });
+
+      return { duplicate: false as const, created };
     });
+
+    if (result.duplicate) {
+      return Response.json({
+        ok: true,
+        duplicate: true,
+        reference: result.reference,
+        message: "Client submission already acknowledged; duplicate prevented.",
+      });
+    }
+
+    const created = result.created;
+    await appendAudit({
+      actor: String(body.agentName ?? "Field agent"),
+      action: "RESULT_SUBMITTED",
+      entityType: "submission",
+      entityId: created.reference,
+      detail: `Original figures received for ${created.pollingUnitId} via ${created.source}${parseBoolean(body.capturedOffline) ? " (offline queue sync)" : ""}. Original record immutable.`,
+    });
+
+    return Response.json({
+      ok: true,
+      duplicate: false,
+      reference: created.reference,
+      id: created.id,
+      status: created.status,
+      reconciles: true,
+    });
+  } catch (error) {
+    if (error instanceof SubmissionValidationError) {
+      return Response.json({ ok: false, error: error.message }, { status: 400 });
+    }
+
+    if (isUniqueViolation(error)) {
+      const [existing] = await db.select().from(resultSubmissions).where(eq(resultSubmissions.clientId, clientId)).limit(1);
+      if (existing) {
+        return Response.json({
+          ok: true,
+          duplicate: true,
+          reference: existing.reference,
+          message: "Client submission already acknowledged; duplicate prevented.",
+        });
+      }
+    }
+
+    throw error;
   }
-  await db.insert(syncQueue).values({ clientId, payload: { reference, capturedOffline: Boolean(body.capturedOffline), document: doc }, status: "synced", attempts: 1 });
-  await db.insert(notifications).values({ channel: "in_app", title: "Submission received", body: `${reference} from ${pu.name} acknowledged by the server.`, category: "submission", recipient: "all" });
-  await appendAudit({ actor: String(body.agentName ?? "Field agent"), action: "RESULT_SUBMITTED", entityType: "submission", entityId: reference, detail: `Original figures received for ${pu.code} via ${created.source}${body.capturedOffline ? " (offline queue sync)" : ""}. Original record immutable.` });
-  return Response.json({ ok: true, duplicate: false, reference, id: created.id, status: created.status, reconciles: computed === declaredValid });
 }
