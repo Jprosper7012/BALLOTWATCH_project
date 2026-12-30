@@ -13,8 +13,8 @@ export default async function AssistantPage() {
       <PageHeader eyebrow="Module 12 · AI intelligence engine" title="AI assistant" description="Conversational intelligence over controlled database queries — designed to assist analysts, never to declare or alter election outcomes." />
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mb-4">
         <Stat label="Query domain" value="10 intents" meta="Read-only, predefined" />
-        <Stat label="Records in context" value={s.reportingPUs} meta="Submissions + documents" />
-        <Stat label="Verified dataset" value={s.approved} meta="Approved for aggregation" tone="good" />
+        <Stat label="Records in context" value={s.submissionCount + s.documents} meta="Submissions + documents" />
+        <Stat label="Verified dataset" value={s.includedApproved} meta={`${s.withheldApproved} approved submissions withheld`} tone="good" />
         <Stat label="Write permissions" value="None" meta="Results cannot be modified" tone="warn" />
       </div>
       <div className="mb-4"><Note tone="warn">AI is an assistant, not the final authority. Human verification remains central; aggregation is performed by deterministic mathematics, and the assistant cannot access sensitive individual location records.</Note></div>

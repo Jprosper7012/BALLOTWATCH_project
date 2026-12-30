@@ -21,7 +21,7 @@ export function CollationExplorer({ levels, parties }: { levels: Record<string, 
       </div>
       <div className="overflow-x-auto scroll-thin max-h-[520px]">
         <table className="table">
-          <thead><tr><th>{level === "lga" ? "LGA" : level === "state" ? "State / FCT" : "Ward"}</th>{level !== "state" && <th>State</th>}<th className="num">Units</th><th className="num">Approved</th><th>Coverage</th>{parties.map((p) => <th key={p.id} className="num"><span className="inline-flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-sm" style={{ background: p.color }} />{p.abbreviation}</span></th>)}<th className="num">Total</th></tr></thead>
+          <thead><tr><th>{level === "lga" ? "LGA" : level === "state" ? "State / FCT" : "Ward"}</th>{level !== "state" && <th>State</th>}<th className="num">Units</th><th className="num">Approved</th><th className="num">Missing</th><th>Coverage</th>{parties.map((p) => <th key={p.id} className="num"><span className="inline-flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-sm" style={{ background: p.color }} />{p.abbreviation}</span></th>)}<th className="num">Total</th></tr></thead>
           <tbody>
             {rows.map((r) => (
               <tr key={r.id}>
@@ -29,15 +29,16 @@ export function CollationExplorer({ levels, parties }: { levels: Record<string, 
                 {level !== "state" && <td className="whitespace-nowrap">{r.stateName}</td>}
                 <td className="num">{r.totalPUs}</td>
                 <td className="num">{r.approved}</td>
+                <td className="num">{r.missing}</td>
                 <td><div className="flex items-center gap-2 min-w-[95px]"><Progress value={r.coverage} /><span className="text-[10.5px] tnum">{r.coverage.toFixed(0)}%</span></div></td>
-                {parties.map((p) => <td key={p.id} className="num">{r.approved ? (r.votes[p.id] ?? 0).toLocaleString() : <span className="text-[var(--muted)]">—</span>}</td>)}
-                <td className="num font-semibold">{r.total.toLocaleString()}</td>
+                {parties.map((p) => <td key={p.id} className="num">{r.hasResults ? (r.votes[p.id] ?? 0).toLocaleString() : <span className="text-[var(--muted)]">—</span>}</td>)}
+                <td className="num font-semibold">{r.hasResults ? r.total.toLocaleString() : <span className="text-[var(--muted)]">—</span>}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-      <div className="px-5 py-3 border-t border-[var(--line)] text-[11px] text-[var(--muted)]">Showing {rows.length} {level === "lga" ? "LGAs" : level === "ward" ? "wards" : "states"} · figures from {rows.reduce((a, b) => a + b.approved, 0)} approved submissions</div>
+      <div className="px-5 py-3 border-t border-[var(--line)] text-[11px] text-[var(--muted)]">Showing {rows.length} {level === "lga" ? "LGAs" : level === "ward" ? "wards" : "states"} · {rows.reduce((a, b) => a + b.includedSubmissions, 0)} approved submissions included{rows.reduce((a, b) => a + b.withheldSubmissions, 0) > 0 ? ` · ${rows.reduce((a, b) => a + b.withheldSubmissions, 0)} withheld for review` : ""}</div>
     </section>
   );
 }

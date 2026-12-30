@@ -38,7 +38,7 @@ export default async function SubmissionsPage() {
     <>
       <PageHeader eyebrow="Incoming field data" title="Submissions" description="Original polling unit figures, result sheet documents, AI extraction and validation outcomes in one auditable register." actions={<Link href="/api/export?type=submissions" className="btn"><Icon name="download" size={14} /> Export register</Link>} />
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mb-4">
-        <Stat label="Submissions received" value={fmt(s.reportingPUs)} meta="Unique polling unit reports" />
+        <Stat label="Submissions received" value={fmt(s.submissionCount)} meta={`${s.reportingPUs} unique polling units reported`} />
         <Stat label="Documents ingested" value={fmt(s.documents)} meta={`${s.ocrCount} OCR extractions completed`} />
         <Stat label="Automated flags" value={fmt(rows.reduce((a, b) => a + b.flags.length, 0))} meta="Validation & extraction checks" tone="warn" />
         <Stat label="Offline syncs" value={fmt(s.syncRecords)} meta="Idempotent, duplicate-safe" tone="good" />

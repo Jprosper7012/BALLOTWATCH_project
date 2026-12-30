@@ -21,13 +21,15 @@ export async function GET(req: Request) {
         ["Election", "2026 National Collation Simulation", "Simulated demonstration dataset"],
         ["Generated at", new Date().toISOString(), "Server time"],
         ["Total polling units", s.totalPUs, "Polling unit directory"],
-        ["Polling units with submissions", s.reportingPUs, "result_submissions"],
+        ["Submissions received", s.submissionCount, "result_submissions"],
+        ["Polling units with submissions", s.reportingPUs, "Distinct polling units"],
         ["Reporting coverage %", s.coverage.toFixed(1), "Reported / registered polling units"],
-        ["Approved for aggregation", s.approved, "Human-verified records only"],
+        ["Approved for aggregation", s.includedApproved, "Eligible approved records only"],
+        ["Approved submissions withheld", s.withheldApproved, "Duplicate, invalid or incomplete records"],
         ["Pending verification", s.pending, "Received, processing or awaiting verification"],
         ["Disputed / rejected", s.disputed, "Retained for audit"],
-        ["Verified valid votes", s.votes, "Deterministic sum of approved submissions"],
-        ["Rejected votes", s.rejectedVotes, "Approved submissions"],
+        ["Verified valid votes", s.votes, "Deterministic sum of eligible approved entries"],
+        ["Rejected votes", s.rejectedVotes, "Approved records included in collation"],
         ["Documents ingested", s.documents, "Result sheet images"],
         ["GPS observations", s.gpsRecords, "Confidential supporting evidence"],
         ["Open incidents", s.openIncidents, "Aggregated incident statistics"],
@@ -37,7 +39,7 @@ export async function GET(req: Request) {
     case "results": {
       const p = partyTotals(d);
       headers = ["Party", "Abbreviation", "Approved votes", "Share %", "Basis"];
-      rows = p.map((x) => [x.name, x.abbreviation, x.votes, x.share.toFixed(2), "Sum of approved submissions only"]);
+      rows = p.map((x) => [x.name, x.abbreviation, x.votes, x.share.toFixed(2), "Sum of eligible approved entries only"]);
       rows.push(["TOTAL", "", s.votes, "100.00", "Deterministic collation"]);
       break;
     }

@@ -4,11 +4,14 @@ import {
   auditLogs,
   notifications,
   pollingUnits,
+  resultEntries,
   resultSubmissions,
   users,
   verificationRecords,
+  parties as partyTable,
 } from "@/db/schema";
 import { createAuditHash, currentRole } from "@/lib/audit";
+import { resultArithmeticIssues } from "@/lib/collation";
 
 const VERIFY_ROLES = ["super_administrator", "verification_officer", "national_administrator", "lga_coordinator", "state_administrator"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -74,6 +77,18 @@ export async function POST(req: Request) {
       }
       if (!TRANSITIONS[decision].includes(sub.status)) {
         throw new VerificationError(`Cannot change status from '${sub.status}' to '${decision}'.`, 409);
+      }
+
+      if (decision === "approved") {
+        const entries = await tx.select().from(resultEntries).where(eq(resultEntries.submissionId, sub.id));
+        const partyRows = await tx.select().from(partyTable);
+        const issues = resultArithmeticIssues(sub, entries, {
+          registeredVoters: pu.registeredVoters,
+          partyIds: new Set(partyRows.map((party) => party.id)),
+        });
+        if (issues.length) {
+          throw new VerificationError(`Cannot approve result: ${issues[0]}`, 409);
+        }
       }
 
       const reason = suppliedReason || (decision === "approved"
