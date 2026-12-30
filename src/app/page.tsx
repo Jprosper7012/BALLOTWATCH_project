@@ -21,7 +21,7 @@ export default async function LandingPage() {
       href: "/field",
       cta: "Open field console",
       icon: "field",
-      summary: "Offline-first polling unit data collection with encrypted local queuing, EC8A sheet capture, GPS coordinates, incident reporting and idempotent sync.",
+      summary: "Offline-first polling unit data collection with local browser queuing (not encrypted at rest), EC8A sheet capture, GPS coordinates, incident reporting and idempotent sync.",
       points: ["Works without internet connectivity", "Unique client IDs prevent duplicates", "USSD & SMS alternative reporting channel"],
     },
     {

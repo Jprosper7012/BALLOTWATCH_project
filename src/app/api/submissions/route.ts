@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   resultSubmissions,
@@ -13,6 +13,7 @@ import {
   parties as partyTable,
 } from "@/db/schema";
 import { appendAudit } from "@/lib/audit";
+import { SyncConflictError, isUniqueViolation, payloadFingerprint, storedReference as getStoredReference, storedRequestHash } from "@/lib/sync";
 
 class SubmissionValidationError extends Error {}
 
@@ -29,8 +30,11 @@ function parseOptionalNonNegativeInteger(value: unknown, field: string): number 
   return parseNonNegativeInteger(value, field);
 }
 
-function parseBoolean(value: unknown): boolean {
-  return value === true || value === "true";
+function parseBoolean(value: unknown, field: string): boolean {
+  if (value === undefined) return false;
+  if (value === true || value === "true") return true;
+  if (value === false || value === "false") return false;
+  throw new SubmissionValidationError(`${field} must be a boolean.`);
 }
 
 function parseDate(value: unknown): Date {
@@ -66,27 +70,38 @@ function distanceM(aLat: number, aLon: number, bLat: number, bLon: number) {
   return 2 * R * Math.asin(Math.sqrt(x));
 }
 
-function isUniqueViolation(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && (error as { code?: string }).code === "23505";
-}
-
 export async function GET() {
   const rows = await db.select().from(resultSubmissions);
   return Response.json({ ok: true, count: rows.length });
 }
 
 export async function POST(req: Request) {
-  const body = await req.json().catch(() => ({})) as Record<string, unknown>;
+  const parsed: unknown = await req.json().catch(() => null);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return Response.json({ ok: false, error: "Request body must be a JSON object." }, { status: 400 });
+  }
+  const body = parsed as Record<string, unknown>;
   const clientId = String(body.clientId ?? "").trim();
   if (!clientId) {
     return Response.json({ ok: false, error: "clientId required for idempotent sync" }, { status: 400 });
   }
+  const requestHash = payloadFingerprint({ ...body, clientId });
+  const lockKey = `ballotwatch-sync:${clientId}`;
 
   try {
     const result = await db.transaction(async (tx) => {
+      // Serialize result and incident retries for the same idempotency key.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`);
       const [existing] = await tx.select().from(resultSubmissions).where(eq(resultSubmissions.clientId, clientId)).limit(1);
-      if (existing) {
-        return { duplicate: true as const, reference: existing.reference };
+      const [existingSync] = await tx.select().from(syncQueue).where(eq(syncQueue.clientId, clientId)).limit(1);
+      if (existing || existingSync) {
+        const storedHash = storedRequestHash(existingSync?.payload);
+        const storedReference = getStoredReference(existingSync?.payload);
+        const storedKind = existingSync?.payload.kind;
+        if (!existing || !existingSync || storedKind === "incident" || storedHash !== requestHash || (storedReference && storedReference !== existing.reference)) {
+          throw new SyncConflictError(existing?.reference ?? storedReference);
+        }
+        return { duplicate: true as const, existing };
       }
 
       const pollingUnitId = String(body.pollingUnitId ?? "").trim();
@@ -142,8 +157,8 @@ export async function POST(req: Request) {
         throw new SubmissionValidationError("latitude and longitude must be provided together.");
       }
       const accuracy = parseAccuracy(body.accuracyM);
-      const documentAttached = parseBoolean(body.documentAttached);
-      const capturedOffline = parseBoolean(body.capturedOffline);
+      const documentAttached = parseBoolean(body.documentAttached, "documentAttached");
+      const capturedOffline = parseBoolean(body.capturedOffline, "capturedOffline");
       const submittedAt = parseDate(body.submittedAt);
       const reference = `BW-SUB-${randomUUID()}`;
 
@@ -214,7 +229,7 @@ export async function POST(req: Request) {
 
       await tx.insert(syncQueue).values({
         clientId,
-        payload: { reference, capturedOffline, document: documentAttached },
+        payload: { kind: "result", reference, capturedOffline, document: documentAttached, requestHash },
         status: "synced",
         attempts: 1,
       });
@@ -233,7 +248,9 @@ export async function POST(req: Request) {
       return Response.json({
         ok: true,
         duplicate: true,
-        reference: result.reference,
+        reference: result.existing.reference,
+        id: result.existing.id,
+        status: result.existing.status,
         message: "Client submission already acknowledged; duplicate prevented.",
       });
     }
@@ -244,7 +261,7 @@ export async function POST(req: Request) {
       action: "RESULT_SUBMITTED",
       entityType: "submission",
       entityId: created.reference,
-      detail: `Original figures received for ${created.pollingUnitId} via ${created.source}${parseBoolean(body.capturedOffline) ? " (offline queue sync)" : ""}. Original record immutable.`,
+      detail: `Original figures received for ${created.pollingUnitId} via ${created.source}${parseBoolean(body.capturedOffline, "capturedOffline") ? " (offline queue sync)" : ""}. Original record immutable.`,
     });
 
     return Response.json({
@@ -256,19 +273,43 @@ export async function POST(req: Request) {
       reconciles: true,
     });
   } catch (error) {
+    if (error instanceof SyncConflictError) {
+      return Response.json({
+        ok: false,
+        conflict: true,
+        code: "SYNC_CONFLICT",
+        error: error.message,
+        reference: error.reference,
+      }, { status: 409 });
+    }
     if (error instanceof SubmissionValidationError) {
       return Response.json({ ok: false, error: error.message }, { status: 400 });
     }
 
     if (isUniqueViolation(error)) {
       const [existing] = await db.select().from(resultSubmissions).where(eq(resultSubmissions.clientId, clientId)).limit(1);
-      if (existing) {
+      const [existingSync] = await db.select().from(syncQueue).where(eq(syncQueue.clientId, clientId)).limit(1);
+      const storedHash = storedRequestHash(existingSync?.payload);
+      const storedReference = getStoredReference(existingSync?.payload);
+      const storedKind = existingSync?.payload.kind;
+      if (existing && existingSync && storedKind !== "incident" && storedHash === requestHash && (!storedReference || storedReference === existing.reference)) {
         return Response.json({
           ok: true,
           duplicate: true,
           reference: existing.reference,
+          id: existing.id,
+          status: existing.status,
           message: "Client submission already acknowledged; duplicate prevented.",
         });
+      }
+      if (existing || existingSync) {
+        return Response.json({
+          ok: false,
+          conflict: true,
+          code: "SYNC_CONFLICT",
+          error: "Sync conflict: this clientId was already used for a different payload or an unverifiable legacy record.",
+          reference: existing?.reference ?? storedReference,
+        }, { status: 409 });
       }
     }
 
