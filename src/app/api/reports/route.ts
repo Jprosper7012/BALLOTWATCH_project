@@ -1,20 +1,138 @@
-import { requireExport } from "../../../../auth-security/export-policy";
 import { desc } from "drizzle-orm";
+import { z } from "zod";
+
 import { db } from "@/db";
 import { generatedReports } from "@/db/schema";
+import { GET as exportGet } from "@/app/api/export/route";
+
+import { requireExport } from "../../../../auth-security/export-policy";
 import { protectedRoute } from "../../../../auth-security/guard";
-import { parseBody,reportSchema } from "../../../../auth-security/policy";
+import {
+  parseBody,
+  reportSchema,
+  SecurityError,
+} from "../../../../auth-security/policy";
 import { securityAudit } from "../../../../auth-security/security";
-export const GET=protectedRoute("report",async(req,p)=>{
- const rows=await db.select().from(generatedReports).orderBy(desc(generatedReports.generatedAt)).limit(30);
- return Response.json({ok:true,reports:["state_administrator","lga_coordinator","ward_coordinator"].includes(p.role)?rows.filter(r=>r.generatedBy===p.id):rows});
+
+export const dynamic = "force-dynamic";
+
+const SCOPES = [
+  "National",
+  "Lagos",
+  "Kano",
+  "Rivers",
+  "FCT Abuja",
+  "All LGAs",
+  "Open cases",
+] as const;
+
+const mergedReportSchema = reportSchema.extend({
+  scope: z.enum(SCOPES).default("National"),
+  title: z.string().trim().min(1).max(150),
 });
-export const POST=protectedRoute("report",async(req,p)=>{
- const b=await parseBody(req,reportSchema);
- await requireExport(b.type);
- const r=await db.transaction(async tx=>{
-  const [row]=await tx.insert(generatedReports).values({title:b.title,category:b.category,format:b.format,scope:["state_administrator","lga_coordinator","ward_coordinator"].includes(p.role)?[p.stateId,p.lgaId,p.wardId].filter(Boolean).join("/"):b.scope,generatedBy:p.id}).returning();
-  await securityAudit(tx,p.id,"REPORT_GENERATED",row.id); return row;
- });
- return Response.json({ok:true,id:r.id,download:"/api/export?type="+b.type});
+
+function countCsvRecords(csv: string) {
+  let records = 0;
+  let insideQuotes = false;
+
+  for (let i = 0; i < csv.length; i++) {
+    const char = csv[i];
+
+    if (char === '"') {
+      if (insideQuotes && csv[i + 1] === '"') {
+        i++;
+      } else {
+        insideQuotes = !insideQuotes;
+      }
+    } else if (char === "\n" && !insideQuotes) {
+      records++;
+    }
+  }
+
+  if (csv.length > 0 && !csv.endsWith("\n")) {
+    records++;
+  }
+
+  return Math.max(0, records - 1);
+}
+
+export const GET = protectedRoute("report", async (_req, p) => {
+  const rows = await db
+    .select()
+    .from(generatedReports)
+    .orderBy(desc(generatedReports.generatedAt))
+    .limit(30);
+
+  const scopedRoles = [
+    "state_administrator",
+    "lga_coordinator",
+    "ward_coordinator",
+  ];
+
+  const reports = scopedRoles.includes(p.role)
+    ? rows.filter((r) => r.generatedBy === p.id)
+    : rows;
+
+  return Response.json({ ok: true, reports });
+});
+
+export const POST = protectedRoute("report", async (req, p) => {
+  const body = await parseBody(req, mergedReportSchema);
+
+  await requireExport(body.type);
+
+  if (body.type === "audit" && body.scope !== "National") {
+    throw new SecurityError(
+      400,
+      "Audit exports currently support National scope only.",
+    );
+  }
+
+  const params = new URLSearchParams({
+    type: body.type,
+    scope: body.scope,
+  });
+
+  const download = `/api/export?${params.toString()}`;
+  const exportUrl = new URL(download, req.url);
+
+  // Preserve the request headers for the authenticated export.
+  const exportResponse = await exportGet(
+    new Request(exportUrl, {
+      headers: req.headers,
+    }),
+  );
+
+  if (!exportResponse.ok) {
+    return exportResponse;
+  }
+
+  const csv = await exportResponse.text();
+  const rowCount = countCsvRecords(csv);
+
+  const row = await db.transaction(async (tx) => {
+    const [report] = await tx
+      .insert(generatedReports)
+      .values({
+        title: body.title,
+        category: body.category,
+        format: body.format,
+        scope: body.scope,
+        generatedBy: p.id,
+        rowCount,
+        status: "ready",
+      })
+      .returning();
+
+    await securityAudit(tx, p.id, "REPORT_GENERATED", report.id);
+
+    return report;
+  });
+
+  return Response.json({
+    ok: true,
+    id: row.id,
+    rowCount,
+    download,
+  });
 });
