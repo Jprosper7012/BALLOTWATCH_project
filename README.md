@@ -7,13 +7,13 @@ BallotWatch is an independent election results monitoring, collation and situati
 - The Next.js web demonstration runs locally with PostgreSQL and Drizzle ORM.
 - The current demonstration includes field result/incident forms, an offline queue, verification workflow, collation explorer, CSV reports, notifications and audit screens.
 - The current dataset is simulated.
-- Production authentication/MFA, real document storage and OCR, secure production offline synchronisation, the native mobile app, the USSD/SMS gateway, PDF/XLSX/DOCX exports and production deployment are still to be completed or verified.
+- The React Native mobile app and mobile-specific sign-in/upload APIs are implemented but not yet production verified. The web demo, OCR, USSD/SMS gateway, additional report formats and production deployment still need work.
 
 ## Technology stack
 
 - **Website:** Next.js, React, TypeScript and Tailwind CSS.
 - **Backend:** existing Next.js API routes, Drizzle ORM and PostgreSQL.
-- **Mobile app:** to be created. David should confirm the stack; React Native/Expo is a recommended option.
+- **Mobile app:** React Native with Expo; builds target Android and iPhone.
 - **USSD/SMS:** gateway/provider and short code to be selected by the founder and David.
 
 Any change to the approved stack must be agreed by David and the founder.
@@ -93,12 +93,10 @@ Open [http://localhost:3000](http://localhost:3000). The first visit may take lo
 
 ### Mobile app version
 
-- Create the mobile project and confirm the stack with David.
-- Implement login/session management and polling-unit assignments.
-- Implement offline result forms, EC8A camera capture and document upload.
-- Implement GPS capture, incident reporting and secure local storage.
-- Implement background synchronisation with unique client IDs, retry and duplicate prevention.
-- Test Android/iOS behaviour, permissions, offline/online transitions and lost-device session expiry.
+- App source is in `mobile/`; see `mobile/README.md` for local setup and server configuration.
+- Apply `drizzle/0001_mobile_auth.sql` before provisioning field-agent accounts.
+- Configure production HTTPS hosting, Google Cloud Storage access, EAS environment variables and store signing credentials.
+- Run Android/iOS device checks for permissions, offline recovery, upload, duplicate prevention and session expiry before release.
 
 ### USSD/SMS
 

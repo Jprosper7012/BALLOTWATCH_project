@@ -6,9 +6,12 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "provision:field-agent": "node scripts/provision-field-agent.mjs",
+    "db:migrate:mobile": "node scripts/migrate-mobile-auth.mjs"
   },
   "dependencies": {
+    "@google-cloud/storage": "^7.17.1",
     "dotenv": "17.3.1",
     "drizzle-orm": "0.45.2",
     "next": "16.4.6",

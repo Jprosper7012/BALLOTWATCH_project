@@ -1,0 +1,29 @@
+{
+  "expo": {
+    "name": "BallotWatch Field",
+    "slug": "ballotwatch-field",
+    "scheme": "ballotwatch",
+    "version": "1.0.0",
+    "ios": {
+      "bundleIdentifier": "org.ballotwatch.field",
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "Capture polling result sheets for submission.",
+        "NSLocationWhenInUseUsageDescription": "Record the polling location with a field report."
+      }
+    },
+    "android": {
+      "package": "org.ballotwatch.field",
+      "permissions": ["CAMERA", "ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"],
+      "adaptiveIcon": { "backgroundColor": "#0d342b" }
+    },
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "plugins": [
+      ["expo-camera", { "cameraPermission": "Allow BallotWatch to capture result sheets." }],
+      ["expo-location", { "locationWhenInUsePermission": "Allow BallotWatch to record the polling location." }],
+      ["expo-sqlite", { "useSQLCipher": true }],
+      "expo-secure-store"
+    ]
+  }
+}
