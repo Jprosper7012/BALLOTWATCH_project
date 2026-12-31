@@ -8,6 +8,7 @@ BallotWatch is an independent election results monitoring, collation and situati
 - The current demonstration includes field result/incident forms, an offline queue, verification workflow, collation explorer, CSV reports, notifications and audit screens.
 - The current dataset is simulated.
 - The React Native mobile app and mobile-specific sign-in/upload APIs are implemented but not yet production verified. The web demo, OCR, USSD/SMS gateway, additional report formats and production deployment still need work.
+- Authentication and MFA are integrated as documented in auth-security/README.md. Real document storage and OCR, secure production offline synchronisation, the native mobile app, the USSD/SMS gateway, PDF/XLSX/DOCX exports and production deployment are still to be completed or verified.
 
 ## Technology stack
 
@@ -48,7 +49,7 @@ CREATE DATABASE app_db;
 
 Exit with `\q`. Skip this step if `app_db` already exists.
 
-The included configuration uses host `127.0.0.1`, port `5432`, database `app_db`, user `postgres` and password `postgres`. If your credentials differ, update both `drizzle.config.json` and `.env.local`.
+Configure DATABASE_URL in .env.local for your local database. See auth-security/README.md for session key, MFA provisioning and security migration setup.
 
 ### 3. Configure the app
 
@@ -65,7 +66,7 @@ copy .env.example .env.local
 ### 4. Create the database tables
 
 ```bash
-npx drizzle-kit push --config drizzle.config.json
+npx drizzle-kit push --config drizzle.config.ts
 ```
 
 ### 5. Start BallotWatch
@@ -74,14 +75,14 @@ npx drizzle-kit push --config drizzle.config.json
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). The first visit may take longer while simulated demonstration records are inserted.
+Apply auth-security/migrations/001.sql and provision an account as described in auth-security/README.md before signing in at http://localhost:3000/login. Development may seed simulated records on first access.
 
 ## Remaining work
 
 ### Website
 
-- Complete server-side authentication, RBAC, MFA, session expiry and role enforcement.
-- Enforce separation of duties so a submitting agent cannot approve their own result.
+- Configure production secrets, HTTPS, database privileges and independent audit checkpoints as described in auth-security/README.md.
+- Verify separation-of-duties behavior in staging with provisioned accounts.
 - Implement real result-sheet upload, secure document storage and OCR extraction with confidence scores.
 - Keep submitted, AI-extracted, verified and aggregated records separate.
 - Verify deterministic collation and arithmetic validation, including reconciliation and over-voting checks.

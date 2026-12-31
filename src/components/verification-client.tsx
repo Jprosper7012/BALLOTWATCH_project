@@ -19,9 +19,10 @@ const DECISIONS = [
   { key: "rejected", label: "Reject submission", tone: "btn-danger", note: "Agent may resubmit" },
 ];
 
-export function VerificationClient({ rows, role, officer }: { rows: ReviewRow[]; role: string; officer: string }) {
+export function VerificationClient({ rows, role, officer, officerId }: { rows: ReviewRow[]; role: string; officer: string; officerId: string | null }) {
   const router = useRouter();
-  const allowed = ["super_administrator", "verification_officer", "national_administrator", "lga_coordinator", "state_administrator"].includes(role);
+  const roleAllowed = ["super_administrator", "verification_officer", "national_administrator", "lga_coordinator", "state_administrator"].includes(role);
+  const allowed = roleAllowed && Boolean(officerId);
   const [queue, setQueue] = useState(rows);
   const [selected, setSelected] = useState<ReviewRow | null>(rows[0] ?? null);
   const [reason, setReason] = useState("");
@@ -29,22 +30,29 @@ export function VerificationClient({ rows, role, officer }: { rows: ReviewRow[];
   const [toast, setToast] = useState("");
 
   const decide = async (decision: string) => {
-    if (!selected) return;
+    if (!selected || !allowed) return;
     setBusy(true);
-    const res = await fetch("/api/verification", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ submissionId: selected.id, decision, reason, officer }) });
+    const res = await fetch("/api/verification", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ submissionId: selected.id, decision, reason }) });
     const data = await res.json();
     setBusy(false);
     if (!res.ok) { setToast(data.error ?? "Decision failed"); return; }
     setToast(`${selected.reference} → ${decision.replaceAll("_", " ")}. Decision appended to audit trail.`);
-    setQueue((q) => q.filter((r) => r.id !== selected.id));
-    setSelected(queue.find((r) => r.id !== selected.id) ?? null);
+    if (decision === "verified") {
+      const updated = { ...selected, status: "verified" };
+      setQueue((q) => q.map((r) => r.id === selected.id ? updated : r));
+      setSelected(updated);
+    } else {
+      const remaining = queue.filter((r) => r.id !== selected.id);
+      setQueue(remaining);
+      setSelected(remaining[0] ?? null);
+    }
     setReason("");
     router.refresh();
   };
 
   return (
     <>
-      <div className="mb-4"><Note tone={allowed ? "accent" : "warn"}>{allowed ? <><strong>Separation of duties.</strong> The submitting agent cannot approve their own result. Each decision records the officer, reason, previous status and a hash-chained audit event; disputed records remain accessible to auditors.</> : <><strong>Read-only context.</strong> Your current role ({role.replaceAll("_", " ")}) cannot make verification decisions. Switch to Verification Officer or Super Administrator in the top bar to exercise the workflow.</>}</Note></div>
+      <div className="mb-4"><Note tone={allowed ? "accent" : "warn"}>{allowed ? <><strong>Separation of duties.</strong> The submitting agent cannot approve their own result. Each decision records the officer, reason, previous status and a hash-chained audit event; disputed records remain accessible to auditors.</> : <><strong>Read-only context.</strong> Your current role ({role.replaceAll("_", " ")}) cannot make verification decisions. Sign in with an authorized verification account to review submissions.</>}</Note></div>
       {toast && <div className="mb-4 flex items-center justify-between card card-pad !py-3 text-[12px] text-[var(--accent)] font-medium"><span className="flex items-center gap-2"><Icon name="check" size={15} />{toast}</span><button onClick={() => setToast("")} className="text-[var(--muted)]"><Icon name="close" size={14} /></button></div>}
       <div className="grid grid-cols-1 xl:grid-cols-5 gap-4">
         <section className="card xl:col-span-2">
@@ -79,7 +87,7 @@ export function VerificationClient({ rows, role, officer }: { rows: ReviewRow[];
                 {selected.confidence != null && <div><div className="flex justify-between text-[11px] mb-1.5"><span className="text-[var(--muted)]">Document extraction confidence</span><span className="font-semibold tnum">{(selected.confidence * 100).toFixed(0)}%</span></div><Progress value={selected.confidence * 100} /></div>}
                 <div><label className="field-label">Review reason / decision note</label><textarea className="input min-h-[76px]" placeholder="Record why this decision was made…" value={reason} onChange={(e) => setReason(e.target.value)} /></div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {DECISIONS.map((d) => <button key={d.key} disabled={!allowed || busy} onClick={() => decide(d.key)} className={`btn justify-start !py-2.5 ${d.tone}`}><Icon name={d.key === "approved" || d.key === "verified" ? "check" : "close"} size={14} /><span className="text-left"><span className="block">{d.label}</span><span className="block text-[10px] font-normal opacity-70">{d.note}</span></span></button>)}
+                  {DECISIONS.filter((d) => d.key !== "verified" || selected.status !== "verified").map((d) => <button key={d.key} disabled={!allowed || busy || ((d.key === "disputed" || d.key === "rejected") && !reason.trim())} onClick={() => decide(d.key)} className={`btn justify-start !py-2.5 ${d.tone}`}><Icon name={d.key === "approved" || d.key === "verified" ? "check" : "close"} size={14} /><span className="text-left"><span className="block">{d.label}</span><span className="block text-[10px] font-normal opacity-70">{d.note}</span></span></button>)}
                 </div>
                 <div className="text-[10.5px] text-[var(--muted)]">Reviewing as <strong>{officer}</strong> · decision is append-only and cannot silently alter the original submission.</div>
               </div>

@@ -15,18 +15,18 @@ export default async function AnalyticsPage() {
   const lgas = collationBy(d, "lga");
   const gps = gpsSummary(d);
   const quality = [
-    { label: "Totals reconcile", value: pct(d.submissions.filter((x) => d.entries.filter((e) => e.submissionId === x.id).reduce((a, b) => a + b.votes, 0) === x.totalValidVotes).length, s.reportingPUs) },
-    { label: "Document attached", value: pct(s.documents, s.reportingPUs) },
-    { label: "GPS record present", value: pct(s.gpsRecords, s.reportingPUs) },
+    { label: "Totals reconcile", value: pct(d.submissions.filter((x) => d.entries.filter((e) => e.submissionId === x.id).reduce((a, b) => a + b.votes, 0) === x.totalValidVotes).length, s.submissionCount) },
+    { label: "Document attached", value: pct(s.documents, s.submissionCount) },
+    { label: "GPS record present", value: pct(s.gpsRecords, s.submissionCount) },
     { label: "Extraction vs entry agreement", value: pct(d.entries.filter((e) => e.extractedVotes == null || e.extractedVotes === e.votes).length, Math.max(1, d.entries.length)) },
-    { label: "Verification turnaround", value: pct(s.verified, s.reportingPUs) },
+    { label: "Verification turnaround", value: pct(s.verified, s.submissionCount) },
   ];
   return (
     <>
       <PageHeader eyebrow="Module 12 · Statistical analytics" title="Analytics & projections" description="Three distinct analytical layers: actual approved results, reporting completeness, and clearly labelled statistical scenarios with documented methodology." actions={<Link href="/api/export?type=coverage" className="btn"><Icon name="download" size={14} /> Export coverage</Link>} />
       <div className="mb-4"><Note tone="warn"><strong>Safeguard.</strong> Early reporting patterns are not assumed representative of all polling units. Statistical projection is not verified collation, and partial reporting is never presented as a certified outcome or winner declaration.</Note></div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mb-4">
-        <Stat label="Layer 1 · Actual results" value={fmt(s.votes)} meta={`${s.approved} approved submissions`} tone="good" />
+        <Stat label="Layer 1 · Actual results" value={fmt(s.votes)} meta={`${s.includedApproved} included · ${s.withheldApproved} withheld`} tone="good" />
         <Stat label="Layer 2 · Completeness" value={`${s.coverage.toFixed(1)}%`} meta={`${s.missingPUs} units without a submission`} />
         <Stat label="Layer 3 · Voter coverage" value={`${proj.voterCoverage.toFixed(1)}%`} meta="Scenario sample basis" tone="warn" />
         <Stat label="Uncertainty (@ ±8.5%)" value={`±${fmt(Math.round(proj.scenario.reduce((a, b) => a + b.margin, 0)))}`} meta="Illustrative interval only" />
@@ -74,7 +74,7 @@ export default async function AnalyticsPage() {
         </Card>
         <div className="space-y-4">
           <Card title="Submission lifecycle" sub="Rate of progression through verification">
-            <div className="space-y-3">{Object.keys(counts).map((k) => <div key={k}><div className="flex justify-between text-[11.5px] mb-1"><span className="capitalize text-[var(--ink-2)]">{k.replaceAll("_", " ")}</span><span className="font-semibold tnum">{counts[k]}</span></div><Progress value={pct(counts[k], s.reportingPUs)} color={k === "approved" ? "var(--accent)" : k === "disputed" ? "var(--red)" : "var(--amber)"} /></div>)}</div>
+            <div className="space-y-3">{Object.keys(counts).map((k) => <div key={k}><div className="flex justify-between text-[11.5px] mb-1"><span className="capitalize text-[var(--ink-2)]">{k.replaceAll("_", " ")}</span><span className="font-semibold tnum">{counts[k]}</span></div><Progress value={pct(counts[k], s.submissionCount)} color={k === "approved" ? "var(--accent)" : k === "disputed" ? "var(--red)" : "var(--amber)"} /></div>)}</div>
           </Card>
           <Card title="Location data quality" sub="GPS verification status distribution">
             <div className="space-y-3">{gps.map((g) => <div key={g.name} className="flex justify-between text-[11.5px]"><span className="capitalize text-[var(--ink-2)]">{g.name.replaceAll("_", " ")}</span><span className="font-semibold tnum">{g.count}</span></div>)}</div>

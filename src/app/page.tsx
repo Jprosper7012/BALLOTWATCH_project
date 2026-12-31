@@ -21,7 +21,7 @@ export default async function LandingPage() {
       href: "/field",
       cta: "Open field console",
       icon: "field",
-      summary: "Offline-first polling unit data collection with encrypted local queuing, EC8A sheet capture, GPS coordinates, incident reporting and idempotent sync.",
+      summary: "Offline-first polling unit data collection with local browser queuing (not encrypted at rest), EC8A sheet capture, GPS coordinates, incident reporting and idempotent sync.",
       points: ["Works without internet connectivity", "Unique client IDs prevent duplicates", "USSD & SMS alternative reporting channel"],
     },
     {
@@ -51,7 +51,7 @@ export default async function LandingPage() {
       href: "/results",
       icon: "results",
       title: "Deterministic Results Collation",
-      stat: `${fmt(s.approved)} approved units`,
+      stat: `${fmt(s.aggregatedPUs)} approved units`,
       tone: "good",
       desc: "Automatic aggregation across polling unit, ward, LGA, state and national levels using pure arithmetic — distinguishing missing results from zero votes.",
     },
@@ -248,7 +248,7 @@ export default async function LandingPage() {
                   <div className="grid grid-cols-3 gap-2.5">
                     <div className="rounded-lg border border-[var(--line)] bg-[#fbfcfb] p-3">
                       <div className="eyebrow text-[9.5px]">Approved</div>
-                      <div className="text-[19px] font-semibold tnum text-[var(--accent)] mt-1">{fmt(s.approved)}</div>
+                      <div className="text-[19px] font-semibold tnum text-[var(--accent)] mt-1">{fmt(s.includedApproved)}</div>
                       <div className="text-[10px] text-[var(--muted)] mt-0.5">In collation</div>
                     </div>
                     <div className="rounded-lg border border-[var(--line)] bg-[#fbfcfb] p-3">

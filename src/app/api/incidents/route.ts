@@ -1,71 +1,341 @@
-import { and, eq } from "drizzle-orm";
-import { randomBytes } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { and, eq, sql } from "drizzle-orm";
+import { z } from "zod";
+
 import { db } from "@/db";
-import { agentAssignments, incidentReports, incidentUpdates, notifications } from "@/db/schema";
-import { appendAudit, currentRole } from "@/lib/audit";
+import {
+  agentAssignments,
+  incidentReports,
+  incidentUpdates,
+  notifications,
+  pollingUnits,
+  syncQueue,
+  users,
+} from "@/db/schema";
+
 import { mobileIdentityFromRequest } from "@/lib/mobile-auth";
+import {
+  payloadFingerprint,
+  storedRequestHash,
+} from "@/lib/sync";
 
-const STATUSES = ["reported", "acknowledged", "under_review", "resolved"];
-const CATEGORIES = ["Material irregularity", "Polling disruption", "Intimidation", "Violence", "Result sheet irregularity", "Accreditation irregularity", "Communication failure", "Other observation"];
+import { protectedRoute } from "../../../../auth-security/guard";
+import {
+  parseBody,
+  incidentSchema,
+  incidentUpdateSchema,
+  SecurityError,
+  errorResponse,
+} from "../../../../auth-security/policy";
+import {
+  securityAudit,
+  type Principal,
+} from "../../../../auth-security/security";
+import { enforceUnitScope } from "../../../../auth-security/scope";
 
-export async function POST(req: Request) {
-  const body = await req.json().catch(() => ({}));
-  const mobileMode = req.headers.get("x-ballotwatch-mobile") === "1";
-  const agent = await mobileIdentityFromRequest(req);
-  if ((mobileMode || process.env.NODE_ENV === "production") && !agent) return Response.json({ ok: false, error: "Authenticated field-agent session required." }, { status: 401 });
-  const unitId = body.pollingUnitId ? String(body.pollingUnitId) : "";
-  const clientId = body.clientId ? String(body.clientId) : null;
-  if (agent && (!unitId || !clientId)) return Response.json({ ok: false, error: "Polling unit and client ID are required." }, { status: 400 });
-  const category = String(body.category ?? "Other observation");
-  const severity = String(body.severity ?? "medium");
-  const description = String(body.description ?? "No description provided.").trim();
-  if (!CATEGORIES.includes(category) || !["low", "medium", "high", "critical"].includes(severity) || !description || description.length > 4000 || (clientId?.length ?? 0) > 128) return Response.json({ ok: false, error: "Incident details are invalid." }, { status: 400 });
-  const latitude = body.latitude == null ? null : Number(body.latitude);
-  const longitude = body.longitude == null ? null : Number(body.longitude);
-  if (body.locationShared && ((latitude != null && (!Number.isFinite(latitude) || Math.abs(latitude) > 90)) || (longitude != null && (!Number.isFinite(longitude) || Math.abs(longitude) > 180)))) return Response.json({ ok: false, error: "Incident location is invalid." }, { status: 400 });
-  const occurredAt = body.occurredAt ? new Date(String(body.occurredAt)) : new Date();
-  if (!Number.isFinite(occurredAt.getTime()) || occurredAt.getTime() > Date.now() + 60 * 60_000) return Response.json({ ok: false, error: "Incident time is invalid." }, { status: 400 });
-  if (clientId) {
-    const [existing] = await db.select({ reference: incidentReports.reference, id: incidentReports.id }).from(incidentReports).where(eq(incidentReports.clientId, clientId)).limit(1);
-    if (existing) return Response.json({ ok: true, duplicate: true, reference: existing.reference, id: existing.id });
+export const dynamic = "force-dynamic";
+
+const incidentSyncSchema = incidentSchema.extend({
+  clientId: z.string().trim().min(1).max(100),
+  capturedOffline: z.boolean().default(false),
+  latitude: z.number().min(-90).max(90).nullable().optional(),
+  longitude: z.number().min(-180).max(180).nullable().optional(),
+});
+
+async function handleIncident(req: Request, p: Principal) {
+  const body = await parseBody(req, incidentSyncSchema);
+
+  if (
+    (body.latitude == null) !== (body.longitude == null)
+  ) {
+    throw new SecurityError(
+      400,
+      "Latitude and longitude must be provided together."
+    );
   }
-  if (agent && unitId) {
-    const [assignment] = await db.select({ id: agentAssignments.id }).from(agentAssignments)
-      .where(and(eq(agentAssignments.userId, agent.id), eq(agentAssignments.pollingUnitId, unitId), eq(agentAssignments.status, "active"))).limit(1);
-    if (!assignment) return Response.json({ ok: false, error: "This polling unit is not assigned to your account." }, { status: 403 });
+
+  if (
+    body.occurredAt &&
+    new Date(body.occurredAt).getTime() > Date.now() + 60 * 60_000
+  ) {
+    throw new SecurityError(400, "Incident time is invalid.");
   }
-  const reference = `BW-INC-${Date.now().toString(36).toUpperCase()}-${randomBytes(3).toString("hex").toUpperCase()}`;
-  const [created] = await db.insert(incidentReports).values({
-    reference,
-    clientId,
-    pollingUnitId: unitId || null,
-    agentId: agent?.id ?? null,
-    category,
-    severity,
-    description,
-    status: "reported",
-    locationShared: Boolean(body.locationShared),
-    latitude: body.locationShared ? latitude : null,
-    longitude: body.locationShared ? longitude : null,
-    occurredAt,
-  }).returning();
-  await db.insert(incidentUpdates).values({ incidentId: created.id, actor: "Incident Desk", status: "reported", note: "Report received. Awaiting acknowledgement by authorised incident management personnel.", createdAt: new Date() });
-  await db.insert(notifications).values({ channel: "in_app", title: "New incident report", body: `${reference} · ${created.category} recorded and classified.`, category: "incident", recipient: "situation_room_manager" });
-  await appendAudit({ actor: agent?.name ?? String(body.actor ?? "Field agent"), action: "INCIDENT_REPORTED", entityType: "incident", entityId: reference, detail: `Category ${created.category}, severity ${created.severity}. Transmitted=${!body.capturedOffline}.` });
-  return Response.json({ ok: true, reference, id: created.id });
+
+  const requestHash = payloadFingerprint(body);
+  const lockKey = `ballotwatch-sync:${body.clientId}`;
+
+  const result = await db.transaction(async (tx) => {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`
+    );
+
+    if (body.pollingUnitId) {
+      const [unit] = await tx
+        .select()
+        .from(pollingUnits)
+        .where(eq(pollingUnits.id, body.pollingUnitId))
+        .limit(1);
+
+      if (!unit) {
+        throw new SecurityError(400, "Unknown polling unit");
+      }
+
+      enforceUnitScope(p, unit);
+    }
+
+    if (p.role === "field_agent") {
+      const [assignment] = await tx
+        .select()
+        .from(agentAssignments)
+        .where(
+          and(
+            eq(agentAssignments.userId, p.id),
+            eq(
+              agentAssignments.pollingUnitId,
+              body.pollingUnitId ?? ""
+            ),
+            eq(agentAssignments.status, "active"),
+            eq(agentAssignments.electionId, "sim-2026")
+          )
+        )
+        .limit(1);
+
+      if (!assignment) {
+        throw new SecurityError(
+          403,
+          "Polling unit not assigned to your account."
+        );
+      }
+    }
+
+    const [existing] = await tx
+      .select()
+      .from(syncQueue)
+      .where(eq(syncQueue.clientId, body.clientId))
+      .limit(1);
+
+    if (existing) {
+      const payload = existing.payload;
+
+      if (
+        payload.kind !== "incident" ||
+        payload.actorId !== p.id ||
+        storedRequestHash(payload) !== requestHash
+      ) {
+        throw new SecurityError(
+          409,
+          "Submission sync conflict."
+        );
+      }
+
+      const [incident] = await tx
+        .select()
+        .from(incidentReports)
+        .where(
+          eq(incidentReports.reference, String(payload.reference))
+        )
+        .limit(1);
+
+      if (!incident || incident.agentId !== p.id) {
+        throw new SecurityError(
+          409,
+          "Unable to verify previous submission."
+        );
+      }
+
+      return {
+        id: incident.id,
+        reference: incident.reference,
+        duplicate: true,
+      };
+    }
+
+    const [legacy] = await tx
+      .select({ id: incidentReports.id })
+      .from(incidentReports)
+      .where(eq(incidentReports.clientId, body.clientId))
+      .limit(1);
+
+    if (legacy) {
+      throw new SecurityError(
+        409,
+        "An existing incident uses this client ID."
+      );
+    }
+
+    const reference = `BW-INC-${randomUUID()}`;
+
+    const [incident] = await tx
+      .insert(incidentReports)
+      .values({
+        reference,
+        clientId: body.clientId,
+        agentId: p.id,
+        pollingUnitId: body.pollingUnitId ?? null,
+        category: body.category,
+        severity: body.severity,
+        description: body.description,
+        status: "reported",
+        locationShared: body.locationShared,
+        latitude: body.locationShared
+          ? body.latitude ?? null
+          : null,
+        longitude: body.locationShared
+          ? body.longitude ?? null
+          : null,
+        occurredAt: body.occurredAt
+          ? new Date(body.occurredAt)
+          : new Date(),
+      })
+      .returning();
+
+    await tx.insert(incidentUpdates).values({
+      incidentId: incident.id,
+      actor: p.id,
+      status: "reported",
+      note: "Report received",
+    });
+
+    await tx.insert(notifications).values({
+      channel: "in_app",
+      title: "New incident",
+      body: reference,
+      category: "incident",
+      recipient: "situation_room_manager",
+    });
+
+    await tx.insert(syncQueue).values({
+      clientId: body.clientId,
+      payload: {
+        kind: "incident",
+        reference,
+        requestHash,
+        actorId: p.id,
+        capturedOffline: body.capturedOffline,
+      },
+      status: "synced",
+      attempts: 1,
+    });
+
+    await securityAudit(
+      tx,
+      p.id,
+      "INCIDENT_REPORTED",
+      incident.id
+    );
+
+    return {
+      id: incident.id,
+      reference,
+      duplicate: false,
+    };
+  });
+
+  return Response.json({
+    ok: true,
+    ...result,
+  });
 }
 
-export async function PATCH(req: Request) {
-  const body = await req.json().catch(() => ({}));
-  const role = await currentRole();
-  if (role === "field_agent" || role === "auditor") return Response.json({ ok: false, error: "This role has read-only incident access." }, { status: 403 });
-  const status = String(body.status ?? "");
-  if (!STATUSES.includes(status)) return Response.json({ ok: false, error: "Invalid status" }, { status: 400 });
-  const [incident] = await db.select().from(incidentReports).where(eq(incidentReports.id, String(body.id))).limit(1);
-  if (!incident) return Response.json({ ok: false, error: "Incident not found" }, { status: 404 });
-  const actor = String(body.actor ?? "Situation Room Operator");
-  await db.update(incidentReports).set({ status, assignedOfficer: status === "reported" ? incident.assignedOfficer : actor, resolvedAt: status === "resolved" ? new Date() : null }).where(eq(incidentReports.id, incident.id));
-  await db.insert(incidentUpdates).values({ incidentId: incident.id, actor, status, note: String(body.note ?? `Status updated to ${status.replaceAll("_", " ")}.`) });
-  await appendAudit({ actor, action: `INCIDENT_${status.toUpperCase()}`, entityType: "incident", entityId: incident.reference, detail: `Incident status changed from ${incident.status} to ${status}. Response history appended.` });
-  return Response.json({ ok: true, status });
-}
+const webIncidentPost = protectedRoute(
+  "incident",
+  handleIncident
+);
+
+export const POST = async (req: Request) => {
+  if (req.headers.get("x-ballotwatch-mobile") !== "1") {
+    return webIncidentPost(req);
+  }
+
+  try {
+    const identity = await mobileIdentityFromRequest(req);
+
+    if (!identity) {
+      throw new SecurityError(
+        401,
+        "Mobile sign-in required."
+      );
+    }
+
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(eq(users.id, identity.id))
+      .limit(1);
+
+    if (
+      !user ||
+      user.status !== "active" ||
+      user.roleId !== "field_agent"
+    ) {
+      throw new SecurityError(
+        403,
+        "Active field-agent account required."
+      );
+    }
+
+    const principal: Principal = {
+      id: user.id,
+      name: user.name,
+      role: user.roleId,
+      stateId: user.stateId ?? null,
+      lgaId: user.lgaId ?? null,
+      wardId: null,
+    };
+
+    return await handleIncident(req, principal);
+  } catch (error) {
+    return errorResponse(error);
+  }
+};
+
+export const PATCH = protectedRoute(
+  "manage_incident",
+  async (req, p) => {
+    const body = await parseBody(
+      req,
+      incidentUpdateSchema
+    );
+
+    await db.transaction(async (tx) => {
+      const [incident] = await tx
+        .update(incidentReports)
+        .set({
+          status: body.status,
+          assignedOfficer: p.id,
+          resolvedAt:
+            body.status === "resolved"
+              ? new Date()
+              : null,
+        })
+        .where(eq(incidentReports.id, body.id))
+        .returning();
+
+      if (!incident) {
+        throw new SecurityError(
+          404,
+          "Incident not found"
+        );
+      }
+
+      await tx.insert(incidentUpdates).values({
+        incidentId: incident.id,
+        actor: p.id,
+        status: body.status,
+        note: body.note ?? body.status,
+      });
+
+      await securityAudit(
+        tx,
+        p.id,
+        "INCIDENT_UPDATED",
+        `${incident.id}:${body.status}`
+      );
+    });
+
+    return Response.json({
+      ok: true,
+      status: body.status,
+    });
+  }
+);

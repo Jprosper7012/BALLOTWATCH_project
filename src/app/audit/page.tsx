@@ -1,3 +1,4 @@
+import { securityEvents } from "../../../auth-security/audit-view";
 import Link from "next/link";
 import { getDataset, fmt, fmtDate } from "@/lib/data";
 import { PageHeader, Card, Stat, Badge, Note } from "@/components/ui";
@@ -8,8 +9,8 @@ export const dynamic = "force-dynamic";
 export default async function AuditPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const sp = await searchParams;
   const actor = String(sp.actor ?? "all");
-  const d = await getDataset();
-  const logs = [...d.auditLogs].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+
+  const logs = await securityEvents();
   const actors = [...new Set(logs.map((l) => l.actor))].sort();
   const shown = actor === "all" ? logs : logs.filter((l) => l.actor === actor);
   const ordered = [...logs].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());

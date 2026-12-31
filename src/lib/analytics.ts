@@ -1,5 +1,10 @@
 import type { Dataset } from "@/lib/data";
 import { pct } from "@/lib/data";
+import { aggregateCollation, aggregationSubmissions, isCurrentApprovedSubmission, resultArithmeticIssues } from "@/lib/collation";
+import type { CollationLevel, CollationRow } from "@/lib/collation";
+
+export type { CollationLevel, CollationRow } from "@/lib/collation";
+export { aggregationSubmissions } from "@/lib/collation";
 
 export type PartyTotal = { partyId: string; abbreviation: string; name: string; color: string; votes: number; share: number };
 
@@ -8,13 +13,17 @@ export function entriesFor(d: Dataset, submissionId: string) {
 }
 
 export function approvedSubmissions(d: Dataset) {
-  return d.submissions.filter((x) => x.status === "approved");
+  return d.submissions.filter(isCurrentApprovedSubmission);
 }
 
-export function partyTotals(d: Dataset, subs = approvedSubmissions(d)): PartyTotal[] {
+export function partyTotals(d: Dataset, subs = aggregationSubmissions(d)): PartyTotal[] {
   const ids = new Set(subs.map((x) => x.id));
-  const totals = new Map<string, number>();
-  d.entries.filter((e) => ids.has(e.submissionId)).forEach((e) => totals.set(e.partyId, (totals.get(e.partyId) ?? 0) + e.votes));
+  const totals = new Map<string, number>(d.parties.map((party) => [party.id, 0]));
+  d.entries.forEach((entry) => {
+    if (ids.has(entry.submissionId) && totals.has(entry.partyId)) {
+      totals.set(entry.partyId, (totals.get(entry.partyId) ?? 0) + entry.votes);
+    }
+  });
   const overall = [...totals.values()].reduce((a, b) => a + b, 0);
   return d.parties.map((p) => ({
     partyId: p.id,
@@ -34,20 +43,35 @@ export function statusCounts(d: Dataset) {
 
 export function summary(d: Dataset) {
   const counts = statusCounts(d);
-  const approved = counts.approved ?? 0;
-  const verified = approved + (counts.verified ?? 0);
-  const pending = (counts.awaiting_verification ?? 0) + (counts.processing ?? 0) + (counts.received ?? 0);
+  const approvedRows = d.submissions.filter((submission) => submission.status === "approved");
+  const included = aggregationSubmissions(d);
+  const puIds = new Set(d.pollingUnits.map((pu) => pu.id));
+  const reportingPUs = new Set(
+    d.submissions.filter((submission) => puIds.has(submission.pollingUnitId)).map((submission) => submission.pollingUnitId),
+  ).size;
+  const approvedPUs = new Set(
+    approvedRows.filter((submission) => puIds.has(submission.pollingUnitId)).map((submission) => submission.pollingUnitId),
+  ).size;
+  const aggregatedPUs = new Set(included.map((submission) => submission.pollingUnitId)).size;
+  const approved = approvedRows.length;
+  const verified = (counts.approved ?? 0) + (counts.verified ?? 0);
+  const pending = (counts.submitted ?? 0) + (counts.awaiting_verification ?? 0) + (counts.processing ?? 0) + (counts.received ?? 0);
   const disputed = (counts.disputed ?? 0) + (counts.rejected ?? 0);
   const openIncidents = d.incidents.filter((i) => i.status !== "resolved").length;
-  const totals = partyTotals(d);
+  const totals = partyTotals(d, included);
   const votes = totals.reduce((a, b) => a + b.votes, 0);
   return {
     totalPUs: d.pollingUnits.length,
+    submissionCount: d.submissions.length,
     assignedAgents: d.users.filter((u) => u.roleId === "field_agent" && u.status === "active").length,
-    reportingPUs: d.submissions.length,
-    missingPUs: d.pollingUnits.length - d.submissions.length,
-    coverage: pct(d.submissions.length, d.pollingUnits.length),
+    reportingPUs,
+    missingPUs: Math.max(0, d.pollingUnits.length - reportingPUs),
+    coverage: pct(reportingPUs, d.pollingUnits.length),
     approved,
+    approvedPUs,
+    aggregatedPUs,
+    includedApproved: included.length,
+    withheldApproved: Math.max(0, approved - included.length),
     verified,
     pending,
     disputed,
@@ -56,8 +80,8 @@ export function summary(d: Dataset) {
     openIncidents,
     totalIncidents: d.incidents.length,
     votes,
-    rejectedVotes: approvedSubmissions(d).reduce((a, b) => a + b.rejectedVotes, 0),
-    totalVotesCast: approvedSubmissions(d).reduce((a, b) => a + b.totalVotesCast, 0),
+    rejectedVotes: included.reduce((a, b) => a + b.rejectedVotes, 0),
+    totalVotesCast: included.reduce((a, b) => a + b.totalVotesCast, 0),
     gpsRecords: d.gps.length,
     gpsFlagged: d.gps.filter((g) => g.verificationStatus !== "within_boundary").length,
     syncRecords: d.syncQueue.length,
@@ -65,38 +89,8 @@ export function summary(d: Dataset) {
   };
 }
 
-export type CollationRow = {
-  id: string;
-  name: string;
-  stateName?: string;
-  totalPUs: number;
-  reporting: number;
-  approved: number;
-  coverage: number;
-  votes: Record<string, number>;
-  total: number;
-  leader: string;
-};
-
-export function collationBy(d: Dataset, level: "state" | "lga" | "ward"): CollationRow[] {
-  const units: { id: string; name: string; stateName?: string }[] = level === "state" ? d.states.map((x) => ({ id: x.id, name: x.name }))
-    : level === "lga" ? d.lgas.map((x) => ({ id: x.id, name: x.name, stateName: d.states.find((s) => s.id === x.stateId)?.name }))
-      : d.wards.map((x) => ({ id: x.id, name: x.name, stateName: d.states.find((s) => s.id === d.lgas.find((l) => l.id === x.lgaId)?.stateId)?.name }));
-  const key = (pu: Dataset["pollingUnits"][number]) => level === "state" ? pu.stateId : level === "lga" ? pu.lgaId : pu.wardId;
-  const subs = d.submissions;
-  return units.map((u) => {
-    const pus = d.pollingUnits.filter((p) => key(p) === u.id);
-    const puIds = new Set(pus.map((p) => p.id));
-    const rows = subs.filter((x) => puIds.has(x.pollingUnitId));
-    const ok = rows.filter((x) => x.status === "approved");
-    const okIds = new Set(ok.map((x) => x.id));
-    const votes: Record<string, number> = {};
-    d.parties.forEach((p) => { votes[p.id] = 0; });
-    d.entries.filter((e) => okIds.has(e.submissionId)).forEach((e) => { votes[e.partyId] += e.votes; });
-    const total = Object.values(votes).reduce((a, b) => a + b, 0);
-    const leader = d.parties.reduce((best, p) => (votes[p.id] > (votes[best.id] ?? 0) ? p : best), d.parties[0]);
-    return { id: u.id, name: u.name, stateName: u.stateName, totalPUs: pus.length, reporting: rows.length, approved: ok.length, coverage: pct(rows.length, pus.length), votes, total, leader: leader?.abbreviation ?? "—" };
-  }).sort((a, b) => b.total - a.total);
+export function collationBy(d: Dataset, level: CollationLevel): CollationRow[] {
+  return aggregateCollation(d, level);
 }
 
 export function progressTimeline(d: Dataset) {
@@ -121,10 +115,11 @@ export function validationFlags(d: Dataset, submissionId: string): string[] {
   if (!sub) return [];
   const flags: string[] = [];
   const es = entriesFor(d, submissionId);
-  const sum = es.reduce((a, b) => a + b.votes, 0);
-  if (sum !== sub.totalValidVotes) flags.push(`Party totals (${sum}) do not reconcile with total valid votes (${sub.totalValidVotes}).`);
-  if (sub.totalValidVotes + sub.rejectedVotes !== sub.totalVotesCast) flags.push("Valid + rejected votes do not equal total votes cast.");
-  if (sub.accreditation < sub.totalVotesCast) flags.push("Accreditation figure is lower than total votes cast.");
+  const pu = d.pollingUnits.find((row) => row.id === sub.pollingUnitId);
+  flags.push(...resultArithmeticIssues(sub, es, {
+    registeredVoters: pu?.registeredVoters,
+    partyIds: new Set(d.parties.map((party) => party.id)),
+  }));
   const diffs = es.filter((e) => e.extractedVotes != null && e.extractedVotes !== e.votes);
   if (diffs.length) flags.push(`Document extraction differs from manual entry on ${diffs.length} party field${diffs.length > 1 ? "s" : ""}.`);
   const doc = d.documents.find((x) => x.submissionId === submissionId);
@@ -140,12 +135,14 @@ export function validationFlags(d: Dataset, submissionId: string): string[] {
 }
 
 export function projection(d: Dataset) {
-  const ok = approvedSubmissions(d);
-  const totals = partyTotals(d);
+  const ok = aggregationSubmissions(d);
+  const totals = partyTotals(d, ok);
   const approvedPUIds = new Set(ok.map((x) => x.pollingUnitId));
-  const coveredVoters = ok.reduce((a, b) => a + (d.pollingUnits.find((p) => p.id === b.pollingUnitId)?.registeredVoters ?? 0), 0);
+  const coveredVoters = d.pollingUnits
+    .filter((pu) => approvedPUIds.has(pu.id))
+    .reduce((a, b) => a + b.registeredVoters, 0);
   const allVoters = d.pollingUnits.reduce((a, b) => a + b.registeredVoters, 0);
-  const turnout = ok.length ? ok.reduce((a, b) => a + b.totalVotesCast, 0) / coveredVoters : 0;
+  const turnout = coveredVoters > 0 ? ok.reduce((a, b) => a + b.totalVotesCast, 0) / coveredVoters : 0;
   const scale = coveredVoters > 0 ? allVoters / coveredVoters : 1;
   const scenario = totals.map((t) => ({ ...t, estimate: Math.round(t.votes * scale), margin: Math.round(t.votes * scale * 0.085) }));
   return {
@@ -154,8 +151,9 @@ export function projection(d: Dataset) {
     allVoters,
     voterCoverage: pct(coveredVoters, allVoters),
     turnout,
-    approvedUnits: ok.length,
-    missingUnits: d.pollingUnits.length - approvedPUIds.size,
+    approvedUnits: approvedPUIds.size,
+    approvedSubmissions: ok.length,
+    missingUnits: Math.max(0, d.pollingUnits.length - approvedPUIds.size),
     scale,
   };
 }

@@ -1,25 +1,195 @@
 import { eq } from "drizzle-orm";
 import { db } from "@/db";
-import { resultSubmissions, verificationRecords, notifications } from "@/db/schema";
-import { appendAudit, currentRole } from "@/lib/audit";
+import {
+  correctionRecords,
+  notifications,
+  pollingUnits,
+  resultEntries,
+  resultSubmissions,
+  verificationRecords,
+  parties,
+} from "@/db/schema";
 
-const ALLOWED = ["approved", "verified", "disputed", "rejected", "awaiting_verification"];
-const VERIFY_ROLES = ["super_administrator", "verification_officer", "national_administrator", "lga_coordinator", "state_administrator"];
+import { resultArithmeticIssues } from "@/lib/collation";
+import { protectedRoute } from "../../../../auth-security/guard";
+import {
+  parseBody,
+  verifySchema,
+  SecurityError,
+} from "../../../../auth-security/policy";
+import { securityAudit } from "../../../../auth-security/security";
+import { enforceUnitScope } from "../../../../auth-security/scope";
 
-export async function POST(req: Request) {
-  const body = await req.json().catch(() => ({}));
-  const role = await currentRole();
-  if (!VERIFY_ROLES.includes(role)) return Response.json({ ok: false, error: `Role '${role.replaceAll("_", " ")}' is not permitted to verify results. Separation of duties enforced.` }, { status: 403 });
-  const decision = String(body.decision ?? "");
-  const submissionId = String(body.submissionId ?? "");
-  if (!ALLOWED.includes(decision)) return Response.json({ ok: false, error: "Invalid decision" }, { status: 400 });
-  const [sub] = await db.select().from(resultSubmissions).where(eq(resultSubmissions.id, submissionId)).limit(1);
-  if (!sub) return Response.json({ ok: false, error: "Submission not found" }, { status: 404 });
-  const reason = String(body.reason ?? (decision === "approved" ? "Figures reconcile with result sheet and supporting records." : "Reviewer decision recorded."));
-  const officer = String(body.officer ?? "Chidi Okafor");
-  await db.update(resultSubmissions).set({ status: decision, updatedAt: new Date() }).where(eq(resultSubmissions.id, submissionId));
-  await db.insert(verificationRecords).values({ submissionId, officerName: officer, decision: decision === "approved" ? "approved_for_aggregation" : decision, reason, previousStatus: sub.status });
-  await db.insert(notifications).values({ channel: "in_app", title: `Verification: ${sub.reference}`, body: `Decision recorded: ${decision.replaceAll("_", " ")}. ${reason}`, category: "verification", recipient: "all" });
-  await appendAudit({ actor: officer, action: `RESULT_${decision.toUpperCase()}`, entityType: "submission", entityId: sub.reference, detail: `Review decision ${decision} from ${sub.status}; reason: ${reason}. Original submission retained.` });
-  return Response.json({ ok: true, status: decision });
-}
+const TRANSITIONS: Record<string, string[]> = {
+  approved: [
+    "submitted",
+    "received",
+    "processing",
+    "awaiting_verification",
+    "verified",
+  ],
+  verified: [
+    "submitted",
+    "received",
+    "processing",
+    "awaiting_verification",
+  ],
+  disputed: [
+    "submitted",
+    "received",
+    "processing",
+    "awaiting_verification",
+    "verified",
+  ],
+  rejected: [
+    "submitted",
+    "received",
+    "processing",
+    "awaiting_verification",
+    "verified",
+  ],
+};
+
+export const POST = protectedRoute("verify", async (req, p) => {
+  const body = await parseBody(req, verifySchema);
+  const { submissionId, decision, reason } = body;
+
+  if (!Object.hasOwn(TRANSITIONS, decision)) {
+    throw new SecurityError(400, "Invalid review decision");
+  }
+
+  const result = await db.transaction(async (tx) => {
+    const [submission] = await tx
+      .select()
+      .from(resultSubmissions)
+      .where(eq(resultSubmissions.id, submissionId))
+      .limit(1)
+      .for("update");
+
+    if (!submission) {
+      throw new SecurityError(404, "Submission not found");
+    }
+
+    const [unit] = await tx
+      .select()
+      .from(pollingUnits)
+      .where(eq(pollingUnits.id, submission.pollingUnitId))
+      .limit(1);
+
+    if (!unit) {
+      throw new SecurityError(409, "Polling unit not found");
+    }
+
+    enforceUnitScope(p, unit);
+
+    // Prevent self approval and reviews of unidentified submissions.
+    if (!submission.agentId || submission.agentId === p.id) {
+      await securityAudit(
+        tx,
+        p.id,
+        "SELF_APPROVAL_DENIED",
+        submission.id,
+      );
+
+      return { denied: true as const };
+    }
+
+    // Corrections must use the dedicated correction workflow.
+    const [correction] = await tx
+      .select()
+      .from(correctionRecords)
+      .where(eq(correctionRecords.submissionId, submission.id))
+      .limit(1);
+
+    if (submission.correctionOfId || correction) {
+      throw new SecurityError(
+        409,
+        "Review this submission through the correction workflow.",
+      );
+    }
+
+    if (!TRANSITIONS[decision].includes(submission.status)) {
+      throw new SecurityError(
+        409,
+        `Cannot change status from '${submission.status}' to '${decision}'.`,
+      );
+    }
+
+    // Check the figures before approval.
+    if (decision === "approved") {
+      const entries = await tx
+        .select()
+        .from(resultEntries)
+        .where(eq(resultEntries.submissionId, submission.id));
+
+      const partyRows = await tx.select().from(parties);
+
+      const issues = resultArithmeticIssues(submission, entries, {
+        registeredVoters: unit.registeredVoters,
+        partyIds: new Set(partyRows.map((party) => party.id)),
+      });
+
+      if (issues.length) {
+        throw new SecurityError(
+          409,
+          `Cannot approve result: ${issues[0]}`,
+        );
+      }
+    }
+
+    await tx
+      .update(resultSubmissions)
+      .set({
+        status: decision,
+        updatedAt: new Date(),
+      })
+      .where(eq(resultSubmissions.id, submission.id));
+
+    await tx.insert(verificationRecords).values({
+      submissionId: submission.id,
+      officerId: p.id,
+      officerName: p.name,
+      decision:
+        decision === "approved"
+          ? "approved_for_aggregation"
+          : decision,
+      reason,
+      previousStatus: submission.status,
+    });
+
+    await tx.insert(notifications).values({
+      channel: "in_app",
+      title: `Verification: ${submission.reference}`,
+      body: `Decision recorded: ${decision}. ${reason}`,
+      category: "verification",
+      recipient: "all",
+    });
+
+    await securityAudit(
+      tx,
+      p.id,
+      `RESULT_${decision.toUpperCase()}`,
+      `${submission.id}:${submission.status}:${reason}`,
+    );
+
+    return {
+      denied: false as const,
+      reference: submission.reference,
+      previousStatus: submission.status,
+    };
+  });
+
+  if (result.denied) {
+    throw new SecurityError(
+      403,
+      "You cannot review your own or an unidentified submission.",
+    );
+  }
+
+  return Response.json({
+    ok: true,
+    status: decision,
+    reference: result.reference,
+    previousStatus: result.previousStatus,
+  });
+});

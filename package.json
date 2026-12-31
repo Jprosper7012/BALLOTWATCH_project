@@ -8,18 +8,24 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "provision:field-agent": "node scripts/provision-field-agent.mjs",
-    "db:migrate:mobile": "node scripts/migrate-mobile-auth.mjs"
+    "db:migrate:mobile": "node scripts/migrate-mobile-auth.mjs",
+    "test:security": "vitest run",
+    "test:browser": "playwright test"
   },
   "dependencies": {
     "@google-cloud/storage": "^7.17.1",
+    "@node-rs/argon2": "^2.2.2",
     "dotenv": "17.3.1",
     "drizzle-orm": "0.45.2",
     "next": "16.4.6",
+    "otplib": "^13.6.0",
     "pg": "8.20.0",
     "react": "19.2.6",
-    "react-dom": "19.2.6"
+    "react-dom": "19.2.6",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/postcss": "4.1.17",
     "@types/node": "22.19.15",
     "@types/pg": "8.18.0",
@@ -30,6 +36,7 @@
     "eslint-config-next": "16.4.6",
     "postcss": "8.5.23",
     "tailwindcss": "4.1.17",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "vitest": "^4.1.12"
   }
 }

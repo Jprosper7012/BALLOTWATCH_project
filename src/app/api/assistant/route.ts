@@ -1,10 +1,13 @@
+import { questionSchema } from "../../../../auth-security/assistant-schema";
+import { parseBody } from "../../../../auth-security/policy";
+import { protectedRoute } from "../../../../auth-security/guard";
 import { getDataset, fmt } from "@/lib/data";
 import { summary, partyTotals, collationBy, incidentSummary, statusCounts, gpsSummary } from "@/lib/analytics";
 
 type Answer = { answer: string; metrics?: { label: string; value: string }[]; table?: { headers: string[]; rows: string[][] }; queries: string[]; note: string };
 
-export async function POST(req: Request) {
-  const body = await req.json().catch(() => ({}));
+async function handleRequest(req: Request) {
+  const body = await parseBody(req,questionSchema);
   const q = String(body.question ?? "").toLowerCase();
   const d = await getDataset();
   const s = summary(d);
@@ -14,9 +17,9 @@ export async function POST(req: Request) {
   if (/lga|coverage|reporting status|progress|across/.test(q)) {
     const rows = collationBy(d, "lga");
     out = {
-      answer: `Reporting status across ${rows.length} LGAs: ${s.reportingPUs} of ${s.totalPUs} polling units have submitted (${s.coverage.toFixed(1)}%). ${s.approved} submissions are approved for aggregation; ${s.pending} remain in the verification pipeline.`,
-      metrics: [{ label: "Coverage", value: `${s.coverage.toFixed(1)}%` }, { label: "Approved", value: String(s.approved) }, { label: "Pending", value: String(s.pending) }],
-      table: { headers: ["LGA", "State", "Polling units", "Reported", "Approved", "Coverage"], rows: rows.map((r) => [r.name, r.stateName ?? "", String(r.totalPUs), String(r.reporting), String(r.approved), `${r.coverage.toFixed(0)}%`]) },
+      answer: `Reporting status across ${rows.length} LGAs: ${s.reportingPUs} of ${s.totalPUs} polling units have submitted (${s.coverage.toFixed(1)}%). ${s.includedApproved} approved submissions are included in collation; ${s.withheldApproved} are withheld for review; ${s.pending} remain in the verification pipeline.`,
+      metrics: [{ label: "Coverage", value: `${s.coverage.toFixed(1)}%` }, { label: "Approved", value: String(s.includedApproved) }, { label: "Withheld", value: String(s.withheldApproved) }, { label: "Pending", value: String(s.pending) }],
+      table: { headers: ["LGA", "State", "Polling units", "Reported", "Approved PUs", "Coverage"], rows: rows.map((r) => [r.name, r.stateName ?? "", String(r.totalPUs), String(r.reporting), String(r.approved), `${r.coverage.toFixed(0)}%`]) },
       queries: ["polling_units.aggregate_by_lga", "result_submissions.count_by_status", "verification_records.approved_only"],
       note,
     };
@@ -33,7 +36,7 @@ export async function POST(req: Request) {
     const c = statusCounts(d);
     out = {
       answer: `${s.pending} submissions are awaiting human review or processing, ${c.disputed ?? 0} are disputed and ${c.rejected ?? 0} rejected. Disputed records remain fully accessible with their original figures, evidence and review history.`,
-      metrics: [{ label: "Awaiting verification", value: String(c.awaiting_verification ?? 0) }, { label: "Processing", value: String(c.processing ?? 0) }, { label: "Disputed", value: String(c.disputed ?? 0) }, { label: "Approved", value: String(s.approved) }],
+      metrics: [{ label: "Awaiting verification", value: String(c.awaiting_verification ?? 0) }, { label: "Processing", value: String(c.processing ?? 0) }, { label: "Disputed", value: String(c.disputed ?? 0) }, { label: "Approved", value: String(s.includedApproved) }, { label: "Withheld", value: String(s.withheldApproved) }],
       table: { headers: ["Reference", "Polling unit", "Status"], rows: d.submissions.filter((x) => ["awaiting_verification", "processing", "disputed"].includes(x.status)).slice(0, 10).map((x) => [x.reference, d.pollingUnits.find((p) => p.id === x.pollingUnitId)?.name ?? "", x.status.replaceAll("_", " ")]) },
       queries: ["result_submissions.filter_pending", "verification_records.history"],
       note,
@@ -42,9 +45,9 @@ export async function POST(req: Request) {
     const p = partyTotals(d);
     const wards = collationBy(d, "ward").slice(0, 10);
     out = {
-      answer: `Verified collation from ${s.approved} approved submissions totals ${fmt(s.votes)} valid votes. Leading share: ${[...p].sort((a, b) => b.votes - a.votes)[0]?.abbreviation} at ${[...p].sort((a, b) => b.votes - a.votes)[0]?.share.toFixed(1)}%. These are observed, verified figures — not an official declaration.`,
+      answer: `Verified collation from ${s.includedApproved} approved submissions totals ${fmt(s.votes)} valid votes. Leading share: ${[...p].sort((a, b) => b.votes - a.votes)[0]?.abbreviation} at ${[...p].sort((a, b) => b.votes - a.votes)[0]?.share.toFixed(1)}%. These are observed, verified figures — not an official declaration.`,
       metrics: p.map((x) => ({ label: x.abbreviation, value: fmt(x.votes) })),
-      table: { headers: ["Ward", "Approved", "Total", "Leader"], rows: wards.map((w) => [w.name, String(w.approved), fmt(w.total), w.leader]) },
+      table: { headers: ["Ward", "Approved PUs", "Total", "Leader"], rows: wards.map((w) => [w.name, String(w.approved), w.hasResults ? fmt(w.total) : "—", w.hasResults ? w.leader : "—"]) },
       queries: ["result_entries.sum_approved_by_party", "collation.by_ward"],
       note,
     };
@@ -67,18 +70,20 @@ export async function POST(req: Request) {
     };
   } else if (/situation report|summary|today|brief/.test(q)) {
     out = {
-      answer: `Situation summary (generated ${new Date().toLocaleString("en-GB", { timeZone: "Africa/Lagos" })} WAT): ${s.coverage.toFixed(1)}% polling unit coverage (${s.reportingPUs}/${s.totalPUs}); ${s.approved} submissions approved for aggregation; ${s.pending} awaiting verification; ${s.openIncidents} open incidents; ${fmt(s.votes)} verified valid votes. Data source: independent agent observations, simulated dataset.`,
-      metrics: [{ label: "Coverage", value: `${s.coverage.toFixed(1)}%` }, { label: "Approved", value: String(s.approved) }, { label: "Pending", value: String(s.pending) }, { label: "Open incidents", value: String(s.openIncidents) }, { label: "Verified votes", value: fmt(s.votes) }],
+      answer: `Situation summary (generated ${new Date().toLocaleString("en-GB", { timeZone: "Africa/Lagos" })} WAT): ${s.coverage.toFixed(1)}% polling unit coverage (${s.reportingPUs}/${s.totalPUs}); ${s.includedApproved} approved submissions included in collation; ${s.withheldApproved} withheld; ${s.pending} awaiting verification; ${s.openIncidents} open incidents; ${fmt(s.votes)} verified valid votes. Data source: independent agent observations, simulated dataset.`,
+      metrics: [{ label: "Coverage", value: `${s.coverage.toFixed(1)}%` }, { label: "Approved", value: String(s.includedApproved) }, { label: "Withheld", value: String(s.withheldApproved) }, { label: "Pending", value: String(s.pending) }, { label: "Open incidents", value: String(s.openIncidents) }, { label: "Verified votes", value: fmt(s.votes) }],
       queries: ["overview.summary", "reporting_progress.timeline", "incident_reports.open_count"],
       note: `${note} Limitations: partial reporting is not representative of the full polling unit universe.`,
     };
   } else {
     out = {
       answer: "I can answer questions using controlled database queries. Try: reporting status across all LGAs; how many result sheets were submitted; summarise outstanding verification cases; breakdown of verified results by ward; generate today's situation report; compare manual entry with extracted figures; incident status; GPS verification status.",
-      metrics: [{ label: "Polling units", value: String(s.totalPUs) }, { label: "Submissions", value: String(s.reportingPUs) }, { label: "Approved", value: String(s.approved) }],
+      metrics: [{ label: "Polling units", value: String(s.totalPUs) }, { label: "Submissions", value: String(s.submissionCount) }, { label: "Approved", value: String(s.includedApproved) }],
       queries: ["assistant.capabilities"],
       note,
     };
   }
   return Response.json({ ok: true, ...out, generatedAt: new Date().toISOString() });
 }
+
+export const POST=protectedRoute("read",async(req)=>handleRequest(req));

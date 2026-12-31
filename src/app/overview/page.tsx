@@ -29,7 +29,7 @@ export default async function OverviewPage() {
 
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3.5 mb-5">
         <Stat label="Reporting coverage" value={`${s.coverage.toFixed(1)}%`} tone="good" meta={`${s.reportingPUs} of ${s.totalPUs} polling units reported`} detail={<div className="mt-3"><Progress value={s.coverage} /></div>} />
-        <Stat label="Approved for aggregation" value={fmt(s.approved)} tone="good" meta={`${fmt(s.verified)} human-verified submissions`} />
+        <Stat label="Approved for aggregation" value={fmt(s.includedApproved)} tone="good" meta={`${fmt(s.verified)} human-verified submissions`} />
         <Stat label="Pending verification" value={fmt(s.pending)} tone="warn" meta={`${s.documents} result sheet documents ingested`} />
         <Stat label="Open incidents" value={fmt(s.openIncidents)} tone={inc.critical > 0 ? "bad" : "warn"} meta={`${inc.critical} critical · ${s.totalIncidents} reports total`} />
         <Stat label="Verified votes counted" value={fmt(s.votes)} meta={`${fmt(s.rejectedVotes)} rejected · ${fmt(s.totalVotesCast)} cast`} />
@@ -43,7 +43,7 @@ export default async function OverviewPage() {
           <PartyBars rows={parties} />
           <div className="hairline my-5" />
           <div className="flex justify-between text-[11.5px]"><span className="text-[var(--ink-2)]">Total approved valid votes</span><span className="font-semibold tnum">{fmt(s.votes)}</span></div>
-          <div className="flex justify-between text-[11.5px] mt-2"><span className="text-[var(--ink-2)]">Approved polling units</span><span className="font-semibold tnum">{s.approved} / {s.totalPUs}</span></div>
+          <div className="flex justify-between text-[11.5px] mt-2"><span className="text-[var(--ink-2)]">Approved polling units</span><span className="font-semibold tnum">{s.aggregatedPUs} / {s.totalPUs}</span></div>
         </Card>
       </div>
 
@@ -74,7 +74,7 @@ export default async function OverviewPage() {
                   <span className="text-[var(--ink-2)]">{STATUS_LABELS[k]}</span>
                   <span className="font-semibold tnum">{s.counts[k]}</span>
                 </div>
-                <Progress value={pct(s.counts[k] ?? 0, s.reportingPUs)} color={STATUS_TONES[k] === "bad" ? "var(--red)" : STATUS_TONES[k] === "warn" ? "var(--amber)" : "var(--accent)"} />
+                <Progress value={pct(s.counts[k] ?? 0, s.submissionCount)} color={STATUS_TONES[k] === "bad" ? "var(--red)" : STATUS_TONES[k] === "warn" ? "var(--amber)" : "var(--accent)"} />
               </div>
             ))}
           </div>
