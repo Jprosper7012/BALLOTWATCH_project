@@ -1,18 +1,24 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
+import { z } from "zod";
+
 import { db } from "@/db";
 import {
+  agentAssignments,
   resultSubmissions,
   resultEntries,
+  resultDocuments,
+  gpsObservations,
   pollingUnits,
-  agentAssignments,
   parties,
   syncQueue,
   notifications,
-  gpsObservations,
+  users,
 } from "@/db/schema";
 
 import { getDataset } from "@/lib/data";
+import { mobileIdentityFromRequest } from "@/lib/mobile-auth";
+import { verifyResultSheet } from "@/lib/mobile-storage";
 import {
   payloadFingerprint,
   storedRequestHash,
@@ -23,9 +29,19 @@ import {
   parseBody,
   submissionSchema,
   SecurityError,
+  errorResponse,
 } from "../../../../auth-security/policy";
-import { securityAudit } from "../../../../auth-security/security";
+import {
+  securityAudit,
+  type Principal,
+} from "../../../../auth-security/security";
 import { scopedDataset } from "../../../../auth-security/scoped-data";
+
+export const dynamic = "force-dynamic";
+
+const submissionSyncSchema = submissionSchema.safeExtend({
+  documentPath: z.string().min(1).max(1024).optional(),
+});
 
 function distanceM(
   aLat: number,
@@ -55,25 +71,48 @@ export const GET = protectedRoute("read", async (_req, p) => {
   });
 });
 
-export const POST = protectedRoute("submit", async (req, p) => {
-  const b = await parseBody(req, submissionSchema);
+async function handleSubmission(req: Request, p: Principal) {
+  const b = await parseBody(req, submissionSyncSchema);
 
   const requestHash = payloadFingerprint(b);
   const lockKey = `ballotwatch-sync:${b.clientId}`;
+
+  const submittedAt = b.submittedAt
+    ? new Date(b.submittedAt)
+    : new Date();
+
+  if (submittedAt.getTime() > Date.now() + 60 * 60_000) {
+    throw new SecurityError(400, "Submission time is invalid.");
+  }
+
+  const uploadedDocument = b.documentPath
+    ? await verifyResultSheet(
+        b.documentPath,
+        p.id,
+        b.pollingUnitId,
+      )
+    : null;
+
+  if (b.documentAttached && !uploadedDocument) {
+    throw new SecurityError(
+      400,
+      "Uploaded result sheet is missing or invalid."
+    );
+  }
 
   const result = await db.transaction(async (tx) => {
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`
     );
 
-    const [pu] = await tx
+    const [unit] = await tx
       .select()
       .from(pollingUnits)
       .where(eq(pollingUnits.id, b.pollingUnitId))
       .limit(1);
 
-    if (!pu) {
-      throw new SecurityError(400, "Unknown polling unit");
+    if (!unit) {
+      throw new SecurityError(400, "Unknown polling unit.");
     }
 
     if (p.role !== "super_administrator") {
@@ -83,7 +122,7 @@ export const POST = protectedRoute("submit", async (req, p) => {
         .where(
           and(
             eq(agentAssignments.userId, p.id),
-            eq(agentAssignments.pollingUnitId, pu.id),
+            eq(agentAssignments.pollingUnitId, unit.id),
             eq(agentAssignments.electionId, "sim-2026"),
             eq(agentAssignments.status, "active"),
           )
@@ -91,7 +130,10 @@ export const POST = protectedRoute("submit", async (req, p) => {
         .limit(1);
 
       if (!assignment) {
-        throw new SecurityError(403, "Polling unit not assigned");
+        throw new SecurityError(
+          403,
+          "Polling unit not assigned to your account."
+        );
       }
     }
 
@@ -109,7 +151,10 @@ export const POST = protectedRoute("submit", async (req, p) => {
         payload.actorId !== p.id ||
         storedRequestHash(payload) !== requestHash
       ) {
-        throw new SecurityError(409, "Submission sync conflict.");
+        throw new SecurityError(
+          409,
+          "Submission sync conflict."
+        );
       }
 
       const [prior] = await tx
@@ -133,6 +178,7 @@ export const POST = protectedRoute("submit", async (req, p) => {
       return {
         id: prior.id,
         reference: prior.reference,
+        status: prior.status,
         duplicate: true,
       };
     }
@@ -150,14 +196,14 @@ export const POST = protectedRoute("submit", async (req, p) => {
       );
     }
 
-    const known = await tx.select().from(parties);
+    const knownParties = await tx.select().from(parties);
 
-    if (
-      Object.keys(b.votes).some(
-        (id) => !known.some((party) => party.id === id)
-      )
-    ) {
-      throw new SecurityError(400, "Unknown party");
+    const unknownParties = Object.keys(b.votes).filter(
+      (id) => !knownParties.some((party) => party.id === id)
+    );
+
+    if (unknownParties.length) {
+      throw new SecurityError(400, "Unknown party.");
     }
 
     const total = Object.values(b.votes).reduce(
@@ -168,30 +214,31 @@ export const POST = protectedRoute("submit", async (req, p) => {
     const totalCast = total + b.rejectedVotes;
 
     if (
+      !Number.isSafeInteger(totalCast) ||
       (b.totalValidVotes !== undefined &&
         total !== b.totalValidVotes) ||
       totalCast > b.accreditation ||
-      b.accreditation > pu.registeredVoters
+      b.accreditation > unit.registeredVoters
     ) {
       throw new SecurityError(
         400,
-        "Vote totals do not reconcile"
+        "Vote totals do not reconcile."
       );
     }
 
     const reference = `BW-SUB-${randomUUID()}`;
-    const submittedAt = b.submittedAt
-      ? new Date(b.submittedAt)
-      : new Date();
+    const documentAttached = Boolean(uploadedDocument);
 
     const [submission] = await tx
       .insert(resultSubmissions)
       .values({
         reference,
         electionId: "sim-2026",
-        pollingUnitId: pu.id,
+        pollingUnitId: unit.id,
         agentId: p.id,
-        status: "awaiting_verification",
+        status: documentAttached
+          ? "awaiting_verification"
+          : "processing",
         accreditation: b.accreditation,
         totalValidVotes: total,
         rejectedVotes: b.rejectedVotes,
@@ -202,7 +249,7 @@ export const POST = protectedRoute("submit", async (req, p) => {
           ? "offline_synced"
           : "synced",
         clientId: b.clientId,
-        documentAttached: false,
+        documentAttached,
         submittedAt,
       })
       .returning();
@@ -213,8 +260,25 @@ export const POST = protectedRoute("submit", async (req, p) => {
           submissionId: submission.id,
           partyId,
           votes,
+          extractedVotes: null,
+          confidence: null,
         }))
       );
+    }
+
+    if (uploadedDocument) {
+      await tx.insert(resultDocuments).values({
+        submissionId: submission.id,
+        fileName:
+          uploadedDocument.path.split("/").at(-1) ??
+          `EC8A_${unit.code.replaceAll("/", "-")}.jpg`,
+        mimeType: "image/jpeg",
+        fileSize: uploadedDocument.size,
+        quality: "unreviewed",
+        templateId: "EC8A",
+        storagePath: uploadedDocument.path,
+        uploadedAt: submittedAt,
+      });
     }
 
     if (
@@ -224,8 +288,8 @@ export const POST = protectedRoute("submit", async (req, p) => {
       const distance = distanceM(
         b.latitude,
         b.longitude,
-        pu.latitude,
-        pu.longitude,
+        unit.latitude,
+        unit.longitude,
       );
 
       await tx.insert(gpsObservations).values({
@@ -254,6 +318,7 @@ export const POST = protectedRoute("submit", async (req, p) => {
         requestHash,
         actorId: p.id,
         capturedOffline: b.capturedOffline,
+        document: documentAttached,
       },
       status: "synced",
       attempts: 1,
@@ -261,7 +326,7 @@ export const POST = protectedRoute("submit", async (req, p) => {
 
     await tx.insert(notifications).values({
       title: "Submission received",
-      body: reference,
+      body: `${reference} from ${unit.name} acknowledged.`,
       category: "submission",
     });
 
@@ -275,9 +340,66 @@ export const POST = protectedRoute("submit", async (req, p) => {
     return {
       id: submission.id,
       reference,
+      status: submission.status,
       duplicate: false,
+      reconciles: true,
     };
   });
 
-  return Response.json({ ok: true, ...result });
-});
+  return Response.json({
+    ok: true,
+    ...result,
+  });
+}
+
+const webSubmissionPost = protectedRoute(
+  "submit",
+  handleSubmission,
+);
+
+export const POST = async (req: Request) => {
+  if (req.headers.get("x-ballotwatch-mobile") !== "1") {
+    return webSubmissionPost(req);
+  }
+
+  try {
+    const identity = await mobileIdentityFromRequest(req);
+
+    if (!identity) {
+      throw new SecurityError(
+        401,
+        "Mobile sign-in required."
+      );
+    }
+
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(eq(users.id, identity.id))
+      .limit(1);
+
+    if (
+      !user ||
+      user.status !== "active" ||
+      user.roleId !== "field_agent"
+    ) {
+      throw new SecurityError(
+        403,
+        "Active field-agent account required."
+      );
+    }
+
+    const principal: Principal = {
+      id: user.id,
+      name: user.name,
+      role: user.roleId,
+      stateId: user.stateId ?? null,
+      lgaId: user.lgaId ?? null,
+      wardId: null,
+    };
+
+    return await handleSubmission(req, principal);
+  } catch (error) {
+    return errorResponse(error);
+  }
+};

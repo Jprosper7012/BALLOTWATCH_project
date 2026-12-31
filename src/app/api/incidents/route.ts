@@ -4,13 +4,20 @@ import { z } from "zod";
 
 import { db } from "@/db";
 import {
+  agentAssignments,
   incidentReports,
   incidentUpdates,
   notifications,
   pollingUnits,
-  agentAssignments,
   syncQueue,
+  users,
 } from "@/db/schema";
+
+import { mobileIdentityFromRequest } from "@/lib/mobile-auth";
+import {
+  payloadFingerprint,
+  storedRequestHash,
+} from "@/lib/sync";
 
 import { protectedRoute } from "../../../../auth-security/guard";
 import {
@@ -18,21 +25,42 @@ import {
   incidentSchema,
   incidentUpdateSchema,
   SecurityError,
+  errorResponse,
 } from "../../../../auth-security/policy";
-import { securityAudit } from "../../../../auth-security/security";
-
 import {
-  payloadFingerprint,
-  storedRequestHash,
-} from "@/lib/sync";
+  securityAudit,
+  type Principal,
+} from "../../../../auth-security/security";
+import { enforceUnitScope } from "../../../../auth-security/scope";
+
+export const dynamic = "force-dynamic";
 
 const incidentSyncSchema = incidentSchema.extend({
   clientId: z.string().trim().min(1).max(100),
   capturedOffline: z.boolean().default(false),
+  latitude: z.number().min(-90).max(90).nullable().optional(),
+  longitude: z.number().min(-180).max(180).nullable().optional(),
 });
 
-export const POST = protectedRoute("incident", async (req, p) => {
+async function handleIncident(req: Request, p: Principal) {
   const body = await parseBody(req, incidentSyncSchema);
+
+  if (
+    (body.latitude == null) !== (body.longitude == null)
+  ) {
+    throw new SecurityError(
+      400,
+      "Latitude and longitude must be provided together."
+    );
+  }
+
+  if (
+    body.occurredAt &&
+    new Date(body.occurredAt).getTime() > Date.now() + 60 * 60_000
+  ) {
+    throw new SecurityError(400, "Incident time is invalid.");
+  }
+
   const requestHash = payloadFingerprint(body);
   const lockKey = `ballotwatch-sync:${body.clientId}`;
 
@@ -40,6 +68,45 @@ export const POST = protectedRoute("incident", async (req, p) => {
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`
     );
+
+    if (body.pollingUnitId) {
+      const [unit] = await tx
+        .select()
+        .from(pollingUnits)
+        .where(eq(pollingUnits.id, body.pollingUnitId))
+        .limit(1);
+
+      if (!unit) {
+        throw new SecurityError(400, "Unknown polling unit");
+      }
+
+      enforceUnitScope(p, unit);
+    }
+
+    if (p.role === "field_agent") {
+      const [assignment] = await tx
+        .select()
+        .from(agentAssignments)
+        .where(
+          and(
+            eq(agentAssignments.userId, p.id),
+            eq(
+              agentAssignments.pollingUnitId,
+              body.pollingUnitId ?? ""
+            ),
+            eq(agentAssignments.status, "active"),
+            eq(agentAssignments.electionId, "sim-2026")
+          )
+        )
+        .limit(1);
+
+      if (!assignment) {
+        throw new SecurityError(
+          403,
+          "Polling unit not assigned to your account."
+        );
+      }
+    }
 
     const [existing] = await tx
       .select()
@@ -55,17 +122,25 @@ export const POST = protectedRoute("incident", async (req, p) => {
         payload.actorId !== p.id ||
         storedRequestHash(payload) !== requestHash
       ) {
-        throw new SecurityError(409, "Submission sync conflict.");
+        throw new SecurityError(
+          409,
+          "Submission sync conflict."
+        );
       }
 
       const [incident] = await tx
         .select()
         .from(incidentReports)
-        .where(eq(incidentReports.reference, String(payload.reference)))
+        .where(
+          eq(incidentReports.reference, String(payload.reference))
+        )
         .limit(1);
 
-      if (!incident) {
-        throw new SecurityError(409, "Unable to verify previous submission.");
+      if (!incident || incident.agentId !== p.id) {
+        throw new SecurityError(
+          409,
+          "Unable to verify previous submission."
+        );
       }
 
       return {
@@ -75,35 +150,17 @@ export const POST = protectedRoute("incident", async (req, p) => {
       };
     }
 
-    if (body.pollingUnitId) {
-      const [unit] = await tx
-        .select()
-        .from(pollingUnits)
-        .where(eq(pollingUnits.id, body.pollingUnitId))
-        .limit(1);
+    const [legacy] = await tx
+      .select({ id: incidentReports.id })
+      .from(incidentReports)
+      .where(eq(incidentReports.clientId, body.clientId))
+      .limit(1);
 
-      if (!unit) {
-        throw new SecurityError(400, "Unknown polling unit");
-      }
-    }
-
-    if (p.role === "field_agent") {
-      const [assignment] = await tx
-        .select()
-        .from(agentAssignments)
-        .where(
-          and(
-            eq(agentAssignments.userId, p.id),
-            eq(agentAssignments.pollingUnitId, body.pollingUnitId ?? ""),
-            eq(agentAssignments.status, "active"),
-            eq(agentAssignments.electionId, "sim-2026"),
-          )
-        )
-        .limit(1);
-
-      if (!assignment) {
-        throw new SecurityError(403, "Polling unit not assigned");
-      }
+    if (legacy) {
+      throw new SecurityError(
+        409,
+        "An existing incident uses this client ID."
+      );
     }
 
     const reference = `BW-INC-${randomUUID()}`;
@@ -112,16 +169,23 @@ export const POST = protectedRoute("incident", async (req, p) => {
       .insert(incidentReports)
       .values({
         reference,
+        clientId: body.clientId,
         agentId: p.id,
         pollingUnitId: body.pollingUnitId ?? null,
         category: body.category,
         severity: body.severity,
         description: body.description,
+        status: "reported",
         locationShared: body.locationShared,
+        latitude: body.locationShared
+          ? body.latitude ?? null
+          : null,
+        longitude: body.locationShared
+          ? body.longitude ?? null
+          : null,
         occurredAt: body.occurredAt
           ? new Date(body.occurredAt)
           : new Date(),
-        status: "reported",
       })
       .returning();
 
@@ -133,6 +197,7 @@ export const POST = protectedRoute("incident", async (req, p) => {
     });
 
     await tx.insert(notifications).values({
+      channel: "in_app",
       title: "New incident",
       body: reference,
       category: "incident",
@@ -152,7 +217,12 @@ export const POST = protectedRoute("incident", async (req, p) => {
       attempts: 1,
     });
 
-    await securityAudit(tx, p.id, "INCIDENT_REPORTED", incident.id);
+    await securityAudit(
+      tx,
+      p.id,
+      "INCIDENT_REPORTED",
+      incident.id
+    );
 
     return {
       id: incident.id,
@@ -161,41 +231,111 @@ export const POST = protectedRoute("incident", async (req, p) => {
     };
   });
 
-  return Response.json({ ok: true, ...result });
-});
+  return Response.json({
+    ok: true,
+    ...result,
+  });
+}
 
-export const PATCH = protectedRoute("manage_incident", async (req, p) => {
-  const body = await parseBody(req, incidentUpdateSchema);
+const webIncidentPost = protectedRoute(
+  "incident",
+  handleIncident
+);
 
-  await db.transaction(async (tx) => {
-    const [incident] = await tx
-      .update(incidentReports)
-      .set({
-        status: body.status,
-        assignedOfficer: p.id,
-        resolvedAt: body.status === "resolved" ? new Date() : null,
-      })
-      .where(eq(incidentReports.id, body.id))
-      .returning();
+export const POST = async (req: Request) => {
+  if (req.headers.get("x-ballotwatch-mobile") !== "1") {
+    return webIncidentPost(req);
+  }
 
-    if (!incident) {
-      throw new SecurityError(404, "Incident not found");
+  try {
+    const identity = await mobileIdentityFromRequest(req);
+
+    if (!identity) {
+      throw new SecurityError(
+        401,
+        "Mobile sign-in required."
+      );
     }
 
-    await tx.insert(incidentUpdates).values({
-      incidentId: incident.id,
-      actor: p.id,
-      status: body.status,
-      note: body.note ?? body.status,
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(eq(users.id, identity.id))
+      .limit(1);
+
+    if (
+      !user ||
+      user.status !== "active" ||
+      user.roleId !== "field_agent"
+    ) {
+      throw new SecurityError(
+        403,
+        "Active field-agent account required."
+      );
+    }
+
+    const principal: Principal = {
+      id: user.id,
+      name: user.name,
+      role: user.roleId,
+      stateId: user.stateId ?? null,
+      lgaId: user.lgaId ?? null,
+      wardId: null,
+    };
+
+    return await handleIncident(req, principal);
+  } catch (error) {
+    return errorResponse(error);
+  }
+};
+
+export const PATCH = protectedRoute(
+  "manage_incident",
+  async (req, p) => {
+    const body = await parseBody(
+      req,
+      incidentUpdateSchema
+    );
+
+    await db.transaction(async (tx) => {
+      const [incident] = await tx
+        .update(incidentReports)
+        .set({
+          status: body.status,
+          assignedOfficer: p.id,
+          resolvedAt:
+            body.status === "resolved"
+              ? new Date()
+              : null,
+        })
+        .where(eq(incidentReports.id, body.id))
+        .returning();
+
+      if (!incident) {
+        throw new SecurityError(
+          404,
+          "Incident not found"
+        );
+      }
+
+      await tx.insert(incidentUpdates).values({
+        incidentId: incident.id,
+        actor: p.id,
+        status: body.status,
+        note: body.note ?? body.status,
+      });
+
+      await securityAudit(
+        tx,
+        p.id,
+        "INCIDENT_UPDATED",
+        `${incident.id}:${body.status}`
+      );
     });
 
-    await securityAudit(
-      tx,
-      p.id,
-      "INCIDENT_UPDATED",
-      `${incident.id}:${body.status}`
-    );
-  });
-
-  return Response.json({ ok: true, status: body.status });
-});
+    return Response.json({
+      ok: true,
+      status: body.status,
+    });
+  }
+);
