@@ -18,8 +18,8 @@ export default async function AnalyticsPage() {
     { label: "Totals reconcile", value: pct(d.submissions.filter((x) => d.entries.filter((e) => e.submissionId === x.id).reduce((a, b) => a + b.votes, 0) === x.totalValidVotes).length, s.submissionCount) },
     { label: "Document attached", value: pct(s.documents, s.submissionCount) },
     { label: "GPS record present", value: pct(s.gpsRecords, s.submissionCount) },
-    { label: "Extraction vs entry agreement", value: pct(d.entries.filter((e) => e.extractedVotes == null || e.extractedVotes === e.votes).length, Math.max(1, d.entries.length)) },
-    { label: "Verification turnaround", value: pct(s.verified, s.submissionCount) },
+    { label: "Available extraction agreement", value: pct(d.entries.filter((e) => e.extractedVotes != null && e.extractedVotes === e.votes).length, d.entries.filter((e) => e.extractedVotes != null).length) },
+    { label: "Approved submission share", value: pct(s.verified, s.submissionCount) },
   ];
   return (
     <>
@@ -34,7 +34,7 @@ export default async function AnalyticsPage() {
 
       <Grid2 className="mb-4">
         <Card title="Reporting rate over time" sub="Cumulative receipt and approval of polling unit information" actions={<Badge tone="neutral">Layer 2</Badge>}>
-          <LineChart data={progressTimeline(d)} series={[{ key: "received", label: "Received", color: "#2F6FA8" }, { key: "approved", label: "Approved", color: "#0f6b57" }]} height={200} />
+          <LineChart data={progressTimeline(d)} series={[{ key: "received", label: "Received", color: "#76b4ef" }, { key: "approved", label: "Approved", color: "#ff7626" }]} height={200} />
         </Card>
         <Card title="Data quality indicators" sub="Proportion of records satisfying each integrity check" actions={<Badge tone="neutral">Validation</Badge>}>
           <div className="space-y-4">{quality.map((q) => <div key={q.label}><div className="flex justify-between text-[11.5px] mb-1.5"><span className="text-[var(--ink-2)]">{q.label}</span><span className="font-semibold tnum">{q.value.toFixed(1)}%</span></div><Progress value={q.value} color={q.value > 80 ? "var(--accent)" : "var(--amber)"} /></div>)}</div>
@@ -52,7 +52,7 @@ export default async function AnalyticsPage() {
               ["Observed turnout", `${(proj.turnout * 100).toFixed(1)}% in approved units`],
               ["Uncertainty", "±8.5% illustrative interval per party"],
               ["Analysis time", new Date().toLocaleString("en-GB", { timeZone: "Africa/Lagos" }) + " WAT"],
-              ["Data source", "Independent agent observations (simulated)"],
+              ["Data source", "Independent observations for the selected election"],
             ].map(([l, v]) => <div key={l} className="border-b border-[var(--line)] pb-2.5"><div className="eyebrow text-[9.5px]">{l}</div><div className="text-[12px] text-[var(--ink-2)] mt-1">{v}</div></div>)}
           </div>
           <div className="mt-5"><Note tone="warn">Scenario figures are dashed/amber-labelled across the platform. They are <strong>not</strong> official results, winner projections, or a substitute for the INEC declaration process.</Note></div>

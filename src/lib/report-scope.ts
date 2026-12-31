@@ -1,6 +1,8 @@
-﻿import type { Dataset } from "@/lib/data";
+import { SecurityError } from "../../auth-security/policy";
+import type { Dataset } from "@/lib/data";
 
 export type ReportScope =
+  | `state:${string}`
   | "National"
   | "Lagos"
   | "Kano"
@@ -20,7 +22,12 @@ function normalize(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
+export function isReportScope(value: string): value is ReportScope {
+  return ["National", "Lagos", "Kano", "Rivers", "FCT Abuja", "All LGAs", "Open cases"].includes(value) || /^state:[A-Za-z0-9_-]{1,100}$/.test(value);
+}
+
 function findStateId(d: Dataset, scope: string) {
+  if (scope.startsWith("state:")) return d.states.find(item => item.id === scope.slice(6))?.id ?? null;
   const wanted = normalize(scope);
 
   const state = d.states.find((item) => {
@@ -28,6 +35,7 @@ function findStateId(d: Dataset, scope: string) {
 
     if (wanted === "fctabuja") {
       return (
+        name === "fctabuja" ||
         name === "fct" ||
         name === "abuja" ||
         name.includes("federalcapitalterritory")
@@ -120,7 +128,7 @@ export function filterDatasetByScope(
   const stateId = findStateId(d, scope);
 
   if (!stateId) {
-    throw new Error(`The state "${scope}" was not found in the database.`);
+    throw new SecurityError(400, "State is outside the available scope.");
   }
 
   const lgas = d.lgas.filter((item) => item.stateId === stateId);

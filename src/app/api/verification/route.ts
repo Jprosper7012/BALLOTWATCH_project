@@ -1,10 +1,11 @@
-import { eq } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   correctionRecords,
   notifications,
   pollingUnits,
   resultEntries,
+  resultDocuments,
   resultSubmissions,
   verificationRecords,
   parties,
@@ -117,6 +118,15 @@ export const POST = protectedRoute("verify", async (req, p) => {
 
     // Check the figures before approval.
     if (decision === "approved") {
+      const lockKey = "ballotwatch-approval:" + submission.electionId + ":" + submission.pollingUnitId;
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${lockKey})::bigint)`);
+      const [other] = await tx.select({ id: resultSubmissions.id }).from(resultSubmissions).where(and(
+        eq(resultSubmissions.electionId, submission.electionId), eq(resultSubmissions.pollingUnitId, submission.pollingUnitId),
+        eq(resultSubmissions.status, "approved"), ne(resultSubmissions.id, submission.id),
+      )).limit(1);
+      if (other) throw new SecurityError(409, "An approved result already exists for this polling unit. Use the correction workflow.");
+      const [document] = await tx.select({ id: resultDocuments.id }).from(resultDocuments).where(eq(resultDocuments.submissionId, submission.id)).limit(1);
+      if (!submission.documentAttached || !document) throw new SecurityError(409, "A result sheet is required before approval.");
       const entries = await tx
         .select()
         .from(resultEntries)

@@ -13,6 +13,8 @@ export function scopedDataset(d:Dataset,p:Principal):Dataset {
   users:d.users.filter(u=>u.id===p.id),pollingUnits:units,
   states:d.states.filter(s=>stateIds.has(s.id)),lgas:d.lgas.filter(l=>lgaIds.has(l.id)),wards:d.wards.filter(w=>wardIds.has(w.id)),
   assignments:d.assignments.filter(a=>a.userId===p.id && unitIds.has(a.pollingUnitId)),
+  corrections:d.corrections.filter(c=>subIds.has(c.originalSubmissionId)),
+  correctionEvents:d.correctionEvents.filter(e=>d.corrections.some(c=>c.id===e.correctionId && subIds.has(c.originalSubmissionId))),
   submissions:d.submissions.filter(s=>subIds.has(s.id)),entries:d.entries.filter(e=>subIds.has(e.submissionId)),
   documents:d.documents.filter(x=>subIds.has(x.submissionId)),ocrs:d.ocrs.filter(x=>subIds.has(x.submissionId)),
   verifications:d.verifications.filter(x=>subIds.has(x.submissionId)),gps:d.gps.filter(x=>x.submissionId && subIds.has(x.submissionId)),

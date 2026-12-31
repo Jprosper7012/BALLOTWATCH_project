@@ -16,7 +16,7 @@ export async function hashPassword(password: string) {
 
 export async function verifyPassword(password: string, encoded: string) {
   const [kind, saltHex, hashHex] = encoded.split("$");
-  if (kind !== "scrypt" || !saltHex || !hashHex) return false;
+  if (kind !== "scrypt" || !/^[a-f0-9]{32}$/i.test(saltHex ?? "") || !/^[a-f0-9]{128}$/i.test(hashHex ?? "")) return false;
   const expected = Buffer.from(hashHex, "hex");
   const actual = (await scrypt(password, Buffer.from(saltHex, "hex"), expected.length)) as Buffer;
   return expected.length === actual.length && timingSafeEqual(expected, actual);
@@ -48,20 +48,25 @@ function decodeBase32(secret: string) {
   return Buffer.from(bytes);
 }
 
-export function verifyTotp(code: string, encryptedSecret: string, now = Date.now()) {
-  if (!/^\d{6}$/.test(code)) return false;
+export function verifiedTotpStep(code: string, encryptedSecret: string, now = Date.now()): number | null {
+  if (!/^\d{6}$/.test(code)) return null;
   const secret = decodeBase32(decryptMfaSecret(encryptedSecret));
   const counter = Math.floor(now / 30_000);
   for (const step of [-1, 0, 1]) {
+    if (counter + step < 0) continue;
     const moving = Buffer.alloc(8);
     moving.writeBigUInt64BE(BigInt(counter + step));
     const digest = createHmac("sha1", secret).update(moving).digest();
     const offset = digest[digest.length - 1] & 0x0f;
     const binary = (digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000;
     const expected = String(binary).padStart(6, "0");
-    if (timingSafeEqual(Buffer.from(code), Buffer.from(expected))) return true;
+    if (timingSafeEqual(Buffer.from(code), Buffer.from(expected))) return counter + step;
   }
-  return false;
+  return null;
+}
+
+export function verifyTotp(code: string, encryptedSecret: string, now = Date.now()) {
+  return verifiedTotpStep(code, encryptedSecret, now) !== null;
 }
 
 export async function createMobileSession(userId: string) {

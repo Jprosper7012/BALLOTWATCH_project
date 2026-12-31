@@ -15,7 +15,7 @@ export function CollationExplorer({ levels, parties }: { levels: Record<string, 
         <div className="flex items-center gap-2">
           <input className="input !w-[170px] !py-[6px]" placeholder="Filter area…" value={query} onChange={(e) => setQuery(e.target.value)} />
           <div className="flex rounded-md border border-[var(--line-strong)] overflow-hidden">
-            {(["state", "lga", "ward"] as const).map((l) => <button key={l} onClick={() => setLevel(l)} className={`px-3 py-[7px] text-[11.5px] font-semibold capitalize ${level === l ? "bg-[var(--accent)] text-white" : "bg-white text-[var(--ink-2)] hover:bg-[var(--canvas)]"}`}>{l === "lga" ? "LGA" : l}</button>)}
+            {(["state", "lga", "ward"] as const).map((l) => <button key={l} onClick={() => setLevel(l)} className={`px-3 py-[7px] text-[11.5px] font-semibold capitalize ${level === l ? "bg-[var(--accent)] text-[#160b05]" : "bg-[var(--surface-raised)] text-[var(--ink-2)] hover:bg-[var(--canvas)]"}`}>{l === "lga" ? "LGA" : l}</button>)}
           </div>
         </div>
       </div>

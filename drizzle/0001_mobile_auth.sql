@@ -22,3 +22,6 @@ ALTER TABLE incident_reports ADD COLUMN IF NOT EXISTS client_id text;
 CREATE UNIQUE INDEX IF NOT EXISTS incident_reports_client_id_idx ON incident_reports(client_id);
 ALTER TABLE incident_reports ADD COLUMN IF NOT EXISTS latitude double precision;
 ALTER TABLE incident_reports ADD COLUMN IF NOT EXISTS longitude double precision;
+
+ALTER TABLE mobile_credentials ADD COLUMN IF NOT EXISTS last_totp_step integer NOT NULL DEFAULT -1;
+ALTER TABLE incident_reports ADD COLUMN IF NOT EXISTS election_id text;

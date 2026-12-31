@@ -17,16 +17,6 @@ const DATASETS = [
   { type: "audit", label: "Audit trail integrity export", category: "Audit", rows: "All events" },
 ];
 
-const SCOPES = [
-  "National",
-  "Lagos",
-  "Kano",
-  "Rivers",
-  "FCT Abuja",
-  "All LGAs",
-  "Open cases",
-];
-
 type Report = {
   id: string;
   title: string;
@@ -42,10 +32,12 @@ export function ReportsClient({
   reports,
   readOnly,
   role,
+  states,
 }: {
   reports: Report[];
   readOnly: boolean;
   role: string;
+  states: { id: string; name: string }[];
 }) {
   const available = DATASETS.filter((d) =>
     d.type === "audit"
@@ -63,23 +55,6 @@ export function ReportsClient({
   const [toast, setToast] = useState("");
 
   const generate = async () => {
-    if (readOnly) {
-      setToast("Your current role cannot generate reports.");
-      return;
-    }
-
-    if (type === "audit" && scope !== "National") {
-      setToast("Audit exports currently support National scope only.");
-      return;
-    }
-
-    if (!title.trim()) {
-      setToast("Please enter a report title.");
-      return;
-    }
-
-    setBusy(true);
-const generate = async () => {
   if (readOnly) {
     setToast("Your current role cannot generate reports.");
     return;
@@ -124,7 +99,7 @@ const generate = async () => {
     );
 
     router.refresh();
-    window.location.href = data.download;
+    window.location.assign(data.download);
   } catch (error) {
     setToast(
       error instanceof Error
@@ -208,9 +183,9 @@ const generate = async () => {
                   setToast("");
                 }}
               >
-                {SCOPES.map((item) => (
+                {["National", ...states.map(state => "state:" + state.id), "Open cases"].map((item) => (
                   <option key={item} value={item}>
-                    {item}
+                    {item.startsWith("state:") ? states.find(state => state.id === item.slice(6))?.name : item}
                   </option>
                 ))}
               </select>
@@ -262,16 +237,16 @@ const generate = async () => {
                 Available reporting categories and their underlying datasets
               </div>
             </div>
-            <Badge tone="neutral">{DATASETS.length} categories</Badge>
+            <Badge tone="neutral">{available.length} categories</Badge>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 card-pad">
-            {DATASETS.map((item) => (
+            {available.map((item) => (
               <div
                 key={item.type}
                 className="border border-[var(--line)] rounded-md p-3 flex items-start gap-3"
               >
-                <div className="w-7 h-7 rounded-md bg-[#f0f5f2] text-[var(--accent)] flex items-center justify-center shrink-0">
+                <div className="w-7 h-7 rounded-md bg-[#2b211a] text-[var(--accent)] flex items-center justify-center shrink-0">
                   <Icon name="reports" size={15} />
                 </div>
 

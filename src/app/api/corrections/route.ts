@@ -10,11 +10,17 @@ import {
   parties as partyTable,
   pollingUnits,
   resultEntries,
+  resultDocuments,
   resultSubmissions,
   users,
   verificationRecords,
 } from "@/db/schema";
-import { createAuditHash, currentRole } from "@/lib/audit";
+import { createAuditHash } from "@/lib/audit";
+import { protectedRoute } from "../../../../auth-security/guard";
+import { parseBody } from "../../../../auth-security/policy";
+import type { Principal } from "../../../../auth-security/security";
+import { getDataset } from "@/lib/data";
+import { z } from "zod";
 import { resultArithmeticIssues } from "@/lib/collation";
 import {
   FIELD_ACTOR_ROLES,
@@ -138,13 +144,13 @@ async function duplicateResponse(correction: typeof correctionRecords.$inferSele
   });
 }
 
-export async function GET() {
-  const rows = await db.select().from(correctionRecords).orderBy(desc(correctionRecords.createdAt));
+export const GET = protectedRoute("read", async () => {
+  const rows = (await getDataset()).corrections;
   return Response.json({ ok: true, count: rows.length, corrections: rows });
-}
+});
 
-export async function POST(req: Request) {
-  const parsed = objectBody(await req.json().catch(() => null));
+async function createCorrection(req: Request, p: Principal) {
+  const parsed = objectBody(await parseBody(req, z.record(z.string(), z.unknown())));
   if (!parsed) return Response.json({ ok: false, error: "Request body must be a JSON object." }, { status: 400 });
   const body = parsed;
   const clientId = String(body.clientId ?? "").trim();
@@ -161,13 +167,14 @@ export async function POST(req: Request) {
     const previousSubmissionId = body.previousSubmissionId === undefined
       ? originalSubmissionId
       : requiredUuid(body.previousSubmissionId, "previousSubmissionId");
-    const actorId = requiredUuid(body.agentId, "agentId");
+    const actorId = p.id;
+    if (body.agentId !== undefined && requiredUuid(body.agentId, "agentId") !== actorId) throw new CorrectionError("Submitter must match the signed-in account.", 403);
     const reason = requiredText(body.reason, "reason");
     const evidence = parseEvidence(body.evidence);
     const capturedOffline = parseBoolean(body.capturedOffline, "capturedOffline");
-    const documentAttached = parseBoolean(body.documentAttached, "documentAttached");
+
     const submittedAt = parseDate(body.submittedAt, "submittedAt");
-    const sessionRole = await currentRole();
+    const sessionRole = p.role;
     const lockKey = `ballotwatch-correction:${clientId}`;
 
     const result = await db.transaction(async (tx) => {
@@ -258,7 +265,7 @@ export async function POST(req: Request) {
           syncStatus: capturedOffline ? "offline_synced" : "synced",
           clientId: null,
           correctionOfId: previous.id,
-          documentAttached,
+          documentAttached: false,
           submittedAt,
         }).returning();
         corrected = created;
@@ -342,14 +349,15 @@ export async function POST(req: Request) {
   }
 }
 
-export async function PATCH(req: Request) {
-  const parsed = objectBody(await req.json().catch(() => null));
+async function reviewCorrection(req: Request, p: Principal) {
+  const parsed = objectBody(await parseBody(req, z.record(z.string(), z.unknown())));
   if (!parsed) return Response.json({ ok: false, error: "Request body must be a JSON object." }, { status: 400 });
   const body = parsed;
 
   try {
     const correctionId = requiredUuid(body.correctionId, "correctionId");
-    const reviewerId = requiredUuid(body.reviewerId, "reviewerId");
+    const reviewerId = p.id;
+    if (body.reviewerId !== undefined && requiredUuid(body.reviewerId, "reviewerId") !== reviewerId) throw new CorrectionError("Reviewer must match the signed-in account.", 403);
     const decision = String(body.decision ?? "");
     if (decision !== "approved" && decision !== "rejected") {
       return Response.json({ ok: false, error: "decision must be 'approved' or 'rejected'." }, { status: 400 });
@@ -363,7 +371,7 @@ export async function PATCH(req: Request) {
     }
     const reason = suppliedReason || "Correction reviewed and approved by an authorized verification reviewer.";
     const reviewEvidence = parseEvidence(body.evidence);
-    const sessionRole = await currentRole();
+    const sessionRole = p.role;
 
     const result = await db.transaction(async (tx) => {
       const [correction] = await tx.select().from(correctionRecords).where(eq(correctionRecords.id, correctionId)).limit(1).for("update");
@@ -508,6 +516,8 @@ export async function PATCH(req: Request) {
       if (otherApproved && otherApproved.id !== correction.id) {
         throw new CorrectionError("Another correction has already been approved for this target.", 409);
       }
+      const [document] = await tx.select({ id: resultDocuments.id }).from(resultDocuments).where(eq(resultDocuments.submissionId, corrected.id)).limit(1);
+      if (!corrected.documentAttached || !document) throw new CorrectionError("A result sheet is required before correction approval.", 409);
       const entries = await tx.select().from(resultEntries).where(eq(resultEntries.submissionId, corrected.id));
       const partyRows = await tx.select().from(partyTable);
       const issues = resultArithmeticIssues(corrected, entries, {
@@ -647,3 +657,6 @@ export async function PATCH(req: Request) {
     throw error;
   }
 }
+
+export const POST = protectedRoute("submit", createCorrection);
+export const PATCH = protectedRoute("verify", reviewCorrection);

@@ -306,6 +306,7 @@ async function writeSeed() {
       const occurred = hoursAgo(44 - i * 1.9);
       incidents.push({
         id,
+        electionId: "sim-2026",
         reference: `BW-INC-${String(2200 + i)}`,
         pollingUnitId: pu.id,
         agentId: agentIds[i % 8],
@@ -396,15 +397,15 @@ async function writeSeed() {
     ]);
 
     await tx.insert(s.generatedReports).values([
-      { title: "Daily Situation Room Summary", category: "Situation summary", format: "PDF", scope: "National", generatedBy: "Halima Sani", rowCount: 72, generatedAt: hoursAgo(2.4) },
-      { title: "Verified Results Collation", category: "Results collation", format: "XLSX", scope: "National", generatedBy: "Emeka Nwosu", rowCount: 30, generatedAt: hoursAgo(5.1) },
-      { title: "Reporting Coverage by LGA", category: "Reporting progress", format: "CSV", scope: "12 LGAs", generatedBy: "Emeka Nwosu", rowCount: 12, generatedAt: hoursAgo(7.3) },
-      { title: "Verification Case Register", category: "Verification", format: "CSV", scope: "Open cases", generatedBy: "Chidi Okafor", rowCount: 16, generatedAt: hoursAgo(9) },
-      { title: "GPS Location Verification Register", category: "Geospatial", format: "CSV", scope: "National", generatedBy: "Fatima Bello", rowCount: 46, generatedAt: hoursAgo(13), status: "ready" },
-      { title: "Incident Situation Report", category: "Incident", format: "PDF", scope: "National", generatedBy: "Grace Etim", rowCount: 18, generatedAt: hoursAgo(19) },
-      { title: "Ward-Level Result Breakdown", category: "Results collation", format: "XLSX", scope: "Lagos", generatedBy: "Emeka Nwosu", rowCount: 6, generatedAt: hoursAgo(26) },
-      { title: "Agent Performance & Submission Log", category: "Agents", format: "CSV", scope: "8 agents", generatedBy: "Amina Yusuf", rowCount: 58, generatedAt: hoursAgo(31) },
-      { title: "Audit Trail Integrity Check", category: "Audit", format: "PDF", scope: "National", generatedBy: "Ibrahim Audu", rowCount: 23, generatedAt: hoursAgo(38) },
+      { electionId: "sim-2026", title: "Daily Situation Room Summary", category: "Situation summary", format: "PDF", scope: "National", generatedBy: "Halima Sani", rowCount: 72, generatedAt: hoursAgo(2.4) },
+      { electionId: "sim-2026", title: "Verified Results Collation", category: "Results collation", format: "XLSX", scope: "National", generatedBy: "Emeka Nwosu", rowCount: 30, generatedAt: hoursAgo(5.1) },
+      { electionId: "sim-2026", title: "Reporting Coverage by LGA", category: "Reporting progress", format: "CSV", scope: "12 LGAs", generatedBy: "Emeka Nwosu", rowCount: 12, generatedAt: hoursAgo(7.3) },
+      { electionId: "sim-2026", title: "Verification Case Register", category: "Verification", format: "CSV", scope: "Open cases", generatedBy: "Chidi Okafor", rowCount: 16, generatedAt: hoursAgo(9) },
+      { electionId: "sim-2026", title: "GPS Location Verification Register", category: "Geospatial", format: "CSV", scope: "National", generatedBy: "Fatima Bello", rowCount: 46, generatedAt: hoursAgo(13), status: "ready" },
+      { electionId: "sim-2026", title: "Incident Situation Report", category: "Incident", format: "PDF", scope: "National", generatedBy: "Grace Etim", rowCount: 18, generatedAt: hoursAgo(19) },
+      { electionId: "sim-2026", title: "Ward-Level Result Breakdown", category: "Results collation", format: "XLSX", scope: "Lagos", generatedBy: "Emeka Nwosu", rowCount: 6, generatedAt: hoursAgo(26) },
+      { electionId: "sim-2026", title: "Agent Performance & Submission Log", category: "Agents", format: "CSV", scope: "8 agents", generatedBy: "Amina Yusuf", rowCount: 58, generatedAt: hoursAgo(31) },
+      { electionId: "sim-2026", title: "Audit Trail Integrity Check", category: "Audit", format: "PDF", scope: "National", generatedBy: "Ibrahim Audu", rowCount: 23, generatedAt: hoursAgo(38) },
     ]);
 
     await tx.insert(s.settings).values([
@@ -423,7 +424,7 @@ async function writeSeed() {
 }
 
 export function ensureSeeded() {
-  if (process.env.NODE_ENV === "production") return Promise.resolve();
+  if (process.env.NODE_ENV === "production" || process.env.BW_SEED_DEMO !== "1") return Promise.resolve();
   if (!seedPromise) {
     seedPromise = writeSeed().catch((err) => {
       seedPromise = null;

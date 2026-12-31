@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui";
 
 export type GeoPoint = {
   id: string; name: string; code: string; x: number; y: number; state: string; lga: string;
-  status: string; gps: string | null; incidents: number; lat: number; lon: number;
+  ward: string; status: string; gps: string | null; incidents: number; lat: number; lon: number;
 };
 export type GeoCluster = { id: string; name: string; x: number; y: number; coverage: number; reported: number; total: number; incidents: number };
 
@@ -14,35 +14,46 @@ const statusColor: Record<string, string> = { approved: "#0f6b57", verified: "#6
 export function GeoMap({ points, clusters }: { points: GeoPoint[]; clusters: GeoCluster[] }) {
   const [layers, setLayers] = useState({ units: true, incidents: true, labels: true });
   const [selected, setSelected] = useState<GeoPoint | null>(null);
+  const [state, setState] = useState("");
+  const [lga, setLga] = useState("");
+  const [ward, setWard] = useState("");
+  const states = [...new Set(points.map(p => p.state))].sort();
+  const lgas = [...new Set(points.filter(p => !state || p.state === state).map(p => p.lga))].sort();
+  const wards = [...new Set(points.filter(p => (!state || p.state === state) && (!lga || p.lga === lga)).map(p => p.ward))].sort();
+  const visible = points.filter(p => (!state || p.state === state) && (!lga || p.lga === lga) && (!ward || p.ward === ward));
   const toggle = (k: keyof typeof layers) => setLayers((l) => ({ ...l, [k]: !l[k] }));
   return (
     <div className="grid grid-cols-1 xl:grid-cols-4 gap-4">
       <div className="xl:col-span-3 card overflow-hidden">
         <div className="card-head flex-wrap">
-          <div><div className="card-title">Reporting coverage cartogram</div><div className="card-sub">Schematic geographic clustering of registered polling unit coordinates — not an official boundary map</div></div>
+          <div><div className="card-title">Polling unit location map</div><div className="card-sub">Registered coordinates on a latitude and longitude grid. Boundaries are not shown.</div></div>
           <div className="flex flex-wrap gap-1.5">
-            {([["units", "Registered units"], ["incidents", "Incident density"], ["labels", "State labels"]] as const).map(([k, label]) => <button key={k} onClick={() => toggle(k)} className={`btn btn-sm ${layers[k] ? "!border-[var(--accent)] !text-[var(--accent)]" : ""}`}>{label}</button>)}
+            {([["units", "Registered units"], ["incidents", "Incident density"], ["labels", "State labels"]] as const).map(([k, label]) => <button key={k} aria-pressed={layers[k]} onClick={() => toggle(k)} className={`btn btn-sm ${layers[k] ? "!border-[var(--accent)] !text-[var(--accent)]" : ""}`}>{label}</button>)}
           </div>
         </div>
-        <div className="p-2 bg-[#fbfcfb]">
+        <div className="px-4 py-3 flex flex-wrap gap-2 border-b border-[var(--line)]">
+          <select aria-label="Filter by state" className="select max-w-44" value={state} onChange={e => { setState(e.target.value); setLga(""); setWard(""); setSelected(null); }}><option value="">All states</option>{states.map(s => <option key={s}>{s}</option>)}</select>
+          <select aria-label="Filter by LGA" className="select max-w-44" value={lga} onChange={e => { setLga(e.target.value); setWard(""); setSelected(null); }}><option value="">All LGAs</option>{lgas.map(s => <option key={s}>{s}</option>)}</select>
+          <select aria-label="Filter by ward" className="select max-w-44" value={ward} onChange={e => { setWard(e.target.value); setSelected(null); }}><option value="">All wards</option>{wards.map(s => <option key={s}>{s}</option>)}</select>
+        </div>
+        <div className="p-2 bg-[#161412]">
           <svg viewBox="0 0 1000 640" className="w-full" style={{ maxHeight: 520 }}>
-            <defs><pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="0.7" fill="#dce5e0" /></pattern></defs>
+            <defs><pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="0.7" fill="#413a34" /></pattern></defs>
             <rect x="0" y="0" width="1000" height="640" fill="url(#dots)" />
-            <path d="M120 40 Q350 10 520 55 T850 70 Q950 160 900 300 T820 560 Q600 630 380 590 T130 520 Q70 350 120 40 Z" fill="#f2f7f4" stroke="#d7e2dc" strokeWidth="2" />
-            {clusters.map((c) => <g key={c.id}>
-              <circle cx={c.x} cy={c.y} r={155} fill="#e8f2ee" fillOpacity="0.65" stroke="#cfe2d9" strokeDasharray="5 5" />
-              {layers.incidents && c.incidents > 0 && <circle cx={c.x + 128} cy={c.y - 105} r={9 + Math.min(10, c.incidents)} fill="#b4453e" fillOpacity="0.14" stroke="#b4453e" strokeOpacity="0.45" />}
-              {layers.labels && <g><text x={c.x} y={c.y - 168} textAnchor="middle" fontSize="15" fontWeight="650" fill="#31443e">{c.name}</text><text x={c.x} y={c.y - 150} textAnchor="middle" fontSize="11" fill="#7c8985">{c.coverage.toFixed(0)}% coverage · {c.reported}/{c.total} units</text></g>}
+
+            {clusters.filter(c => !state || c.name === state).map((c) => <g key={c.id}>
+              {layers.incidents && c.incidents > 0 && <circle cx={c.x} cy={c.y} r={12 + Math.min(10, c.incidents)} fill="#b4453e" fillOpacity="0.14" stroke="#b4453e" strokeOpacity="0.45" />}
+              {layers.labels && <text x={c.x} y={c.y - 17} textAnchor="middle" fontSize="15" fontWeight="650" fill="#c3bcb6">{c.name}</text>}
             </g>)}
-            {layers.units && points.map((p) => {
+            {layers.units && visible.map((p) => {
               const color = statusColor[p.status === "approved" || p.status === "verified" ? p.status : ["awaiting_verification", "processing", "received"].includes(p.status) ? "pending" : p.status === "none" ? "none" : "disputed"] ?? "#bcc9c3";
-              return <circle key={p.id} cx={p.x} cy={p.y} r={selected?.id === p.id ? 8 : 5} fill={color} fillOpacity={p.status === "none" ? 0.55 : 0.9} stroke="#fff" strokeWidth="1.2" className="cursor-pointer" onClick={() => setSelected(p)}><title>{p.name} · {p.status.replaceAll("_", " ")}</title></circle>;
+              return <circle key={p.id} cx={p.x} cy={p.y} r={selected?.id === p.id ? 8 : 5} fill={color} fillOpacity={p.status === "none" ? 0.55 : 0.9} stroke="#fff" strokeWidth="1.2" className="cursor-pointer" role="button" tabIndex={0} aria-label={p.name + " " + p.code} onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelected(p); } }} onClick={() => setSelected(p)}><title>{p.name + " · " + p.status.replaceAll("_", " ")}</title></circle>;
             })}
           </svg>
         </div>
         <div className="px-5 py-3 border-t border-[var(--line)] flex flex-wrap gap-4 items-center text-[11px] text-[var(--ink-2)]">
           {[["#0f6b57", "Approved"], ["#6bb79e", "Verified"], ["#d0a352", "Awaiting review"], ["#b4453e", "Disputed / rejected"], ["#bcc9c3", "No submission"]].map(([c, l]) => <span key={l} className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full" style={{ background: c }} />{l}</span>)}
-          <span className="ml-auto text-[var(--muted)]">Aggregated incident density shown as translucent halos</span>
+          <span className="ml-auto text-[var(--muted)]">State incident totals shown as translucent circles</span>
         </div>
       </div>
       <div className="space-y-4">

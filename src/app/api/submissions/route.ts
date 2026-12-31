@@ -5,12 +5,14 @@ import { z } from "zod";
 import { db } from "@/db";
 import {
   agentAssignments,
+  elections,
   resultSubmissions,
   resultEntries,
   resultDocuments,
   gpsObservations,
   pollingUnits,
   parties,
+  candidates,
   syncQueue,
   notifications,
   users,
@@ -115,6 +117,8 @@ async function handleSubmission(req: Request, p: Principal) {
       throw new SecurityError(400, "Unknown polling unit.");
     }
 
+    const [election] = await tx.select().from(elections).where(eq(elections.id, b.electionId)).limit(1);
+    if (!election || !election.isActive || election.status !== "active") throw new SecurityError(400, "Election is not open for submissions.");
     if (p.role !== "super_administrator") {
       const [assignment] = await tx
         .select()
@@ -123,7 +127,7 @@ async function handleSubmission(req: Request, p: Principal) {
           and(
             eq(agentAssignments.userId, p.id),
             eq(agentAssignments.pollingUnitId, unit.id),
-            eq(agentAssignments.electionId, "sim-2026"),
+            eq(agentAssignments.electionId, b.electionId),
             eq(agentAssignments.status, "active"),
           )
         )
@@ -198,8 +202,10 @@ async function handleSubmission(req: Request, p: Principal) {
 
     const knownParties = await tx.select().from(parties);
 
+    const electionCandidates = await tx.select({ partyId: candidates.partyId }).from(candidates).where(eq(candidates.electionId, b.electionId));
+    const eligibleParties = new Set(electionCandidates.map(c => c.partyId));
     const unknownParties = Object.keys(b.votes).filter(
-      (id) => !knownParties.some((party) => party.id === id)
+      (id) => !knownParties.some((party) => party.id === id) || (eligibleParties.size > 0 && !eligibleParties.has(id))
     );
 
     if (unknownParties.length) {
@@ -233,7 +239,7 @@ async function handleSubmission(req: Request, p: Principal) {
       .insert(resultSubmissions)
       .values({
         reference,
-        electionId: "sim-2026",
+        electionId: b.electionId,
         pollingUnitId: unit.id,
         agentId: p.id,
         status: documentAttached

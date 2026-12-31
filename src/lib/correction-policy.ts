@@ -127,6 +127,5 @@ export function fieldActorHasPollingUnitScope(
   pollingUnit: { stateId: string; lgaId: string },
   hasActiveAssignment: boolean,
 ) {
-  if (hasActiveAssignment) return true;
-  return actor.stateId === pollingUnit.stateId && (!actor.lgaId || actor.lgaId === pollingUnit.lgaId);
+  return hasActiveAssignment && (!actor.stateId || actor.stateId === pollingUnit.stateId) && (!actor.lgaId || actor.lgaId === pollingUnit.lgaId);
 }

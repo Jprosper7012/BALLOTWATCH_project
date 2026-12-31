@@ -12,6 +12,7 @@ export type CollationSubmission = {
   correctionOfId?: string | null;
   supersededById?: string | null;
   supersededAt?: unknown;
+  documentAttached?: boolean;
 };
 
 export type CollationEntry = {
@@ -45,6 +46,7 @@ export type CollationDataset = {
   submissions: CollationSubmission[];
   entries: CollationEntry[];
   corrections?: CollationCorrection[];
+  documents: { submissionId: string }[];
 };
 
 export type CollationRow = {
@@ -241,6 +243,8 @@ function correctionCollationIssues(d: CollationDataset, submissionsById: Map<str
 }
 
 function makeContext(d: CollationDataset) {
+  const electionIds = new Set(d.submissions.map(s => s.electionId).filter((id): id is string => !!id));
+  if (electionIds.size > 1) throw new Error("Collation requires a single election.");
   const pollingUnitsById = new Map(d.pollingUnits.map((pu) => [pu.id, pu]));
   const wardsById = new Map(d.wards.map((ward) => [ward.id, ward]));
   const lgAsById = new Map(d.lgas.map((lga) => [lga.id, lga]));
@@ -254,6 +258,7 @@ function makeContext(d: CollationDataset) {
 
   const submissionsById = new Map(d.submissions.map((submission) => [submission.id, submission]));
   const correctionIssues = correctionCollationIssues(d, submissionsById);
+  const documented = new Set(d.documents.map(document => document.submissionId));
   const approvedByPollingUnit = new Map<string, CollationSubmission[]>();
   for (const submission of d.submissions) {
     if (submission.status !== "approved") continue;
@@ -272,6 +277,8 @@ function makeContext(d: CollationDataset) {
     if (!ward) issues.push(`Ward '${pu.wardId}' is not registered.`);
     if (!lga) issues.push(`LGA for ward '${pu.wardId}' is not registered.`);
     if (!state) issues.push(`State for LGA '${lga?.id ?? pu.lgaId}' is not registered.`);
+    if (ward && ward.lgaId !== pu.lgaId) issues.push("Polling unit and ward disagree on LGA.");
+    if (lga && lga.stateId !== pu.stateId) issues.push("Polling unit and LGA disagree on state.");
     if (issues.length) hierarchyIssuesByPu.set(pu.id, issues);
   }
 
@@ -280,6 +287,7 @@ function makeContext(d: CollationDataset) {
     if (submission.status !== "approved") continue;
     const pu = pollingUnitsById.get(submission.pollingUnitId);
     const issues: string[] = [...(correctionIssues.get(submission.id) ?? [])];
+    if (!submission.documentAttached || !documented.has(submission.id)) issues.push("Original result sheet is missing; record withheld from collation.");
     if (!pu) {
       issues.push("Polling unit not found; approved result withheld from collation.");
     } else {

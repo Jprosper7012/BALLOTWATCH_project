@@ -32,10 +32,8 @@ export function Card({ title, sub, actions, children, className = "", bodyClass 
 }
 
 export function Stat({ label, value, meta, tone = "default", detail }: { label: string; value: string | number; meta?: string; tone?: "default" | "good" | "warn" | "bad"; detail?: ReactNode }) {
-  const toneColor = tone === "good" ? "var(--accent)" : tone === "warn" ? "var(--amber)" : tone === "bad" ? "var(--red)" : "var(--line-strong)";
   return (
-    <div className="card card-pad relative overflow-hidden">
-      <div className="absolute top-0 left-0 right-0 h-[2px]" style={{ background: toneColor }} />
+    <div className={"card stat-card stat-" + tone}>
       <div className="eyebrow">{label}</div>
       <div className="kpi-value mt-2.5">{value}</div>
       {detail}
@@ -82,7 +80,7 @@ export function LineChart({ data, height = 170, series }: { data: Record<string,
   const y = (v: number) => padT + (1 - v / max) * (height - padT - padB);
   return (
     <div>
-      <svg viewBox={`0 0 ${width} ${height}`} className="w-full" style={{ height }} preserveAspectRatio="none">
+      <svg role="img" aria-label={series.map(s => s.label).join(", ")} viewBox={`0 0 ${width} ${height}`} className="w-full" style={{ height }} preserveAspectRatio="none">
         {[0, 0.25, 0.5, 0.75, 1].map((f) => (
           <g key={f}>
             <line x1={padL} x2={width - padR} y1={y(max * f)} y2={y(max * f)} className="chart-grid" />
@@ -127,4 +125,15 @@ export function EmptyState({ children }: { children: ReactNode }) {
 
 export function Grid2({ children, className = "" }: { children: ReactNode; className?: string }) {
   return <div className={`grid grid-cols-1 lg:grid-cols-2 gap-4 ${className}`}>{children}</div>;
+}
+
+export function Sparkline({ values, color, label }: { values: number[]; color: string; label: string }) {
+  if (values.length < 2) return null;
+  const max = Math.max(1, ...values);
+  const points = values.map((value, i) => [2 + i * 136 / (values.length - 1), 34 - Math.max(0, value) * 30 / max]);
+  const line = points.map(([x, y]) => x + "," + y).join(" ");
+  return <svg className="sparkline" viewBox="0 0 140 38" preserveAspectRatio="none" role="img" aria-label={label}>
+    <polygon points={"2,36 " + line + " 138,36"} fill={color} opacity=".12" />
+    <polyline points={line} fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+  </svg>;
 }

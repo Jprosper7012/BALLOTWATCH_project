@@ -11,7 +11,7 @@ export default async function VerificationPage() {
   const d = await getDataset();
   const role = await currentRole();
   const s = summary(d);
-const officer = (await principal())?.name ?? "";
+const officer = await principal();
 
 const pending = d.submissions.filter((x) =>
   [
@@ -34,7 +34,7 @@ const pending = d.submissions.filter((x) =>
       votes: Object.fromEntries(entries.map((e) => [e.partyId, e.votes])),
       extracted: Object.fromEntries(entries.map((e) => [e.partyId, e.extractedVotes])),
       valid: sub.totalValidVotes, rejected: sub.rejectedVotes, cast: sub.totalVotesCast,
-      flags: validationFlags(d, sub.id), docName: doc?.fileName ?? null, confidence: ocr?.confidence ?? null,
+      flags: validationFlags(d, sub.id), docId: doc?.id ?? null, docName: doc?.fileName ?? null, confidence: ocr?.confidence ?? null,
       gpsStatus: d.gps.find((g) => g.submissionId === sub.id)?.verificationStatus ?? null, officer: officer?.name ?? null,
     };
   });

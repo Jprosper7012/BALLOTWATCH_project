@@ -1,3 +1,5 @@
+> Historical project notes. Use README.md and docs/RELEASE_READINESS.md for current setup and release status.
+
 # BallotWatch
 
 BallotWatch is an independent election results monitoring, collation and situation-room platform. It does **not** declare official INEC results or replace official result certification.

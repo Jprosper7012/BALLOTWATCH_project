@@ -5,6 +5,7 @@ import { z } from "zod";
 import { db } from "@/db";
 import {
   agentAssignments,
+  elections,
   incidentReports,
   incidentUpdates,
   notifications,
@@ -83,7 +84,12 @@ async function handleIncident(req: Request, p: Principal) {
       enforceUnitScope(p, unit);
     }
 
+    if (body.electionId) {
+      const [election] = await tx.select().from(elections).where(eq(elections.id, body.electionId)).limit(1);
+      if (!election || !election.isActive || election.status !== "active") throw new SecurityError(400, "Election is not open.");
+    }
     if (p.role === "field_agent") {
+      if (!body.electionId || !body.pollingUnitId) throw new SecurityError(400, "Election and polling unit are required.");
       const [assignment] = await tx
         .select()
         .from(agentAssignments)
@@ -95,7 +101,7 @@ async function handleIncident(req: Request, p: Principal) {
               body.pollingUnitId ?? ""
             ),
             eq(agentAssignments.status, "active"),
-            eq(agentAssignments.electionId, "sim-2026")
+            eq(agentAssignments.electionId, body.electionId)
           )
         )
         .limit(1);
@@ -172,6 +178,7 @@ async function handleIncident(req: Request, p: Principal) {
         clientId: body.clientId,
         agentId: p.id,
         pollingUnitId: body.pollingUnitId ?? null,
+        electionId: body.electionId ?? null,
         category: body.category,
         severity: body.severity,
         description: body.description,

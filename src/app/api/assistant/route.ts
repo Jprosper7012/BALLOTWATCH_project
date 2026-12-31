@@ -11,7 +11,7 @@ async function handleRequest(req: Request) {
   const q = String(body.question ?? "").toLowerCase();
   const d = await getDataset();
   const s = summary(d);
-  const note = "Derived from controlled read-only queries over the simulation database. No record was modified; estimates are never presented as certified outcomes.";
+  const note = "Derived from controlled read-only queries over the selected election dataset. No record was modified; estimates are never presented as certified outcomes.";
   let out: Answer;
 
   if (/lga|coverage|reporting status|progress|across/.test(q)) {
@@ -70,7 +70,7 @@ async function handleRequest(req: Request) {
     };
   } else if (/situation report|summary|today|brief/.test(q)) {
     out = {
-      answer: `Situation summary (generated ${new Date().toLocaleString("en-GB", { timeZone: "Africa/Lagos" })} WAT): ${s.coverage.toFixed(1)}% polling unit coverage (${s.reportingPUs}/${s.totalPUs}); ${s.includedApproved} approved submissions included in collation; ${s.withheldApproved} withheld; ${s.pending} awaiting verification; ${s.openIncidents} open incidents; ${fmt(s.votes)} verified valid votes. Data source: independent agent observations, simulated dataset.`,
+      answer: `Situation summary (generated ${new Date().toLocaleString("en-GB", { timeZone: "Africa/Lagos" })} WAT): ${s.coverage.toFixed(1)}% polling unit coverage (${s.reportingPUs}/${s.totalPUs}); ${s.includedApproved} approved submissions included in collation; ${s.withheldApproved} withheld; ${s.pending} awaiting verification; ${s.openIncidents} open incidents; ${fmt(s.votes)} verified valid votes. Data source: independent agent observations for the selected election.`,
       metrics: [{ label: "Coverage", value: `${s.coverage.toFixed(1)}%` }, { label: "Approved", value: String(s.includedApproved) }, { label: "Withheld", value: String(s.withheldApproved) }, { label: "Pending", value: String(s.pending) }, { label: "Open incidents", value: String(s.openIncidents) }, { label: "Verified votes", value: fmt(s.votes) }],
       queries: ["overview.summary", "reporting_progress.timeline", "incident_reports.open_count"],
       note: `${note} Limitations: partial reporting is not representative of the full polling unit universe.`,

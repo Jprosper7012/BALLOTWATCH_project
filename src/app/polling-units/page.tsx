@@ -11,13 +11,22 @@ export default async function PollingUnitsPage({ searchParams }: { searchParams:
   const q = String(sp.q ?? "").toLowerCase();
   const state = String(sp.state ?? "all");
   const lga = String(sp.lga ?? "all");
+  const ward = String(sp.ward ?? "all");
   const d = await getDataset();
   const s = summary(d);
   const nameOf = (map: { id: string; name: string }[], id: string) => map.find((x) => x.id === id)?.name ?? id;
-  let units = d.pollingUnits.filter((p) => (state === "all" || p.stateId === state) && (lga === "all" || p.lgaId === lga) && `${p.name} ${p.code} ${p.address}`.toLowerCase().includes(q));
+  const units = d.pollingUnits.filter((p) => (state === "all" || p.stateId === state) && (lga === "all" || p.lgaId === lga) && (ward === "all" || p.wardId === ward) && `${p.name} ${p.code} ${p.address}`.toLowerCase().includes(q));
   const selected = String(sp.pu ?? "");
   const detail = selected ? d.pollingUnits.find((p) => p.id === selected) : null;
-  const subFor = (id: string) => d.submissions.find((x) => x.pollingUnitId === id);
+  const subFor = (id: string) => d.submissions.filter((x) => x.pollingUnitId === id).sort((a, b) => b.submittedAt.getTime() - a.submittedAt.getTime())[0];
+  const detailHref = (id: string) => {
+    const params = new URLSearchParams({ pu: id });
+    if (q) params.set("q", q);
+    if (state !== "all") params.set("state", state);
+    if (lga !== "all") params.set("lga", lga);
+    if (ward !== "all") params.set("ward", ward);
+    return `/polling-units?${params}`;
+  };
 
   return (
     <>
@@ -31,9 +40,10 @@ export default async function PollingUnitsPage({ searchParams }: { searchParams:
 
       <Card className="mb-4" title="Interactive filters" sub="Election, state, LGA, ward and polling unit level filtering">
         <form method="get" className="flex flex-wrap items-end gap-3">
-          <div className="min-w-[200px] flex-1"><label className="field-label">Search directory</label><input name="q" defaultValue={String(sp.q ?? "")} className="input" placeholder="Name, code or address…" /></div>
-          <div className="w-[180px]"><label className="field-label">State / FCT</label><select name="state" className="select" defaultValue={state}><option value="all">All states</option>{d.states.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
-          <div className="w-[200px]"><label className="field-label">LGA</label><select name="lga" className="select" defaultValue={lga}><option value="all">All LGAs</option>{d.lgas.filter((x) => state === "all" || x.stateId === state).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
+          <div className="min-w-[200px] flex-1"><label htmlFor="directory-search" className="field-label">Search directory</label><input id="directory-search" name="q" defaultValue={String(sp.q ?? "")} className="input" placeholder="Name, code or address…" /></div>
+          <div className="w-[180px]"><label htmlFor="directory-state" className="field-label">State / FCT</label><select id="directory-state" name="state" className="select" defaultValue={state}><option value="all">All states</option>{d.states.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
+          <div className="w-[200px]"><label htmlFor="directory-lga" className="field-label">LGA</label><select id="directory-lga" name="lga" className="select" defaultValue={lga}><option value="all">All LGAs</option>{d.lgas.filter((x) => state === "all" || x.stateId === state).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
+          <div className="w-[200px]"><label htmlFor="directory-ward" className="field-label">Ward</label><select id="directory-ward" name="ward" className="select" defaultValue={ward}><option value="all">All wards</option>{d.wards.filter(x => lga === "all" || x.lgaId === lga).map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select></div>
           <button className="btn btn-primary" type="submit">Apply filters</button>
           <Link href="/polling-units" className="btn">Reset</Link>
         </form>
@@ -54,7 +64,7 @@ export default async function PollingUnitsPage({ searchParams }: { searchParams:
           {units.map((p) => {
             const sub = subFor(p.id);
             const agentId = d.assignments.find((a) => a.pollingUnitId === p.id)?.userId;
-            return <tr key={p.id}><td className="mono text-[var(--ink)] font-semibold">{p.code}</td><td className="font-medium text-[var(--ink)]">{p.name}</td><td className="text-[11.5px]">{nameOf(d.states, p.stateId)}<div className="text-[var(--muted)]">{nameOf(d.lgas, p.lgaId)} · {nameOf(d.wards, p.wardId)}</div></td><td className="num">{fmt(p.registeredVoters)}</td><td className="mono text-[11px]">{p.latitude.toFixed(3)}, {p.longitude.toFixed(3)}</td><td className="text-[11.5px]">{d.users.find((u) => u.id === agentId)?.name ?? "—"}</td><td>{sub ? <StatusBadge status={sub.status} /> : <Badge tone="neutral">No submission</Badge>}</td><td><Link href={`/polling-units?pu=${p.id}`} className="text-[11px] font-semibold text-[var(--accent)]">Detail</Link></td></tr>;
+            return <tr key={p.id}><td className="mono text-[var(--ink)] font-semibold">{p.code}</td><td className="font-medium text-[var(--ink)]">{p.name}</td><td className="text-[11.5px]">{nameOf(d.states, p.stateId)}<div className="text-[var(--muted)]">{nameOf(d.lgas, p.lgaId)} · {nameOf(d.wards, p.wardId)}</div></td><td className="num">{fmt(p.registeredVoters)}</td><td className="mono text-[11px]">{p.latitude.toFixed(3)}, {p.longitude.toFixed(3)}</td><td className="text-[11.5px]">{d.users.find((u) => u.id === agentId)?.name ?? "—"}</td><td>{sub ? <StatusBadge status={sub.status} /> : <Badge tone="neutral">No submission</Badge>}</td><td><Link href={detailHref(p.id)} className="text-[11px] font-semibold text-[var(--accent)]">Detail</Link></td></tr>;
           })}
         </tbody></table></div>
         <div className="px-5 py-3 border-t border-[var(--line)] flex items-center gap-3"><span className="text-[11px] text-[var(--muted)] w-28">National coverage</span><Progress value={s.coverage} /><span className="text-[11px] tnum font-semibold">{s.coverage.toFixed(1)}%</span></div>

@@ -40,6 +40,7 @@ export const mobileCredentials = pgTable("mobile_credentials", {
   passwordHash: text("password_hash").notNull(),
   mfaSecretEnc: text("mfa_secret_enc").notNull(),
   failedAttempts: integer("failed_attempts").notNull().default(0),
+  lastTotpStep: integer("last_totp_step").notNull().default(-1),
   lockedUntil: timestamp("locked_until", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -287,6 +288,7 @@ export const incidentReports = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     reference: text("reference").notNull().unique(),
     clientId: text("client_id"),
+    electionId: text("election_id"),
     pollingUnitId: text("polling_unit_id"),
     agentId: uuid("agent_id"),
     category: text("category").notNull(),
@@ -301,7 +303,7 @@ export const incidentReports = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     resolvedAt: timestamp("resolved_at", { withTimezone: true }),
   },
-  (t) => [index("incident_status_idx").on(t.status), index("incident_reports_client_id_idx").on(t.clientId).unique()],
+  (t) => [index("incident_status_idx").on(t.status), uniqueIndex("incident_reports_client_id_idx").on(t.clientId)],
 );
 
 export const incidentUpdates = pgTable("incident_updates", {
@@ -357,6 +359,7 @@ export const aggregationSnapshots = pgTable("aggregation_snapshots", {
 });
 
 export const generatedReports = pgTable("generated_reports", {
+  electionId: text("election_id"),
   id: uuid("id").primaryKey().defaultRandom(),
   title: text("title").notNull(),
   category: text("category").notNull(),

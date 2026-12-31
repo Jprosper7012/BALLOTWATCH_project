@@ -6,7 +6,7 @@ export const loginSchema = z.object({email:z.email().max(254), password:z.string
 export const factorSchema = z.object({code:z.string().min(6).max(128)}).strict();
 export const verifySchema = z.object({submissionId:z.uuid(), decision:z.enum(["approved","verified","disputed","rejected","awaiting_verification"]), reason:z.string().trim().min(1).max(1000)}).strict();
 export const submissionSchema = z.object({
- clientId:z.string().min(1).max(100), pollingUnitId:z.string().min(1).max(100),
+ clientId:z.string().min(1).max(100), electionId:z.string().trim().min(1).max(100), pollingUnitId:z.string().min(1).max(100),
  votes:z.record(z.string().min(1).max(40),z.number().int().min(0).max(10000000)),
  totalValidVotes:z.number().int().min(0).max(10000000).optional(),
  rejectedVotes:z.number().int().min(0).max(10000000).default(0),
@@ -17,15 +17,31 @@ export const submissionSchema = z.object({
  accuracyM:z.number().min(0).max(100000).optional(), deviceId:z.string().max(100).optional(),
  submittedAt:z.iso.datetime().optional()
 }).strict().refine(x=> (x.latitude === undefined) === (x.longitude === undefined), "Both coordinates required");
-export const incidentSchema = z.object({pollingUnitId:z.string().max(100).optional(),category:z.string().trim().min(1).max(100),severity:z.enum(["low","medium","high","critical"]),description:z.string().trim().min(1).max(4000),locationShared:z.boolean().default(false),occurredAt:z.iso.datetime().optional()}).strict();
+export const incidentSchema = z.object({electionId:z.string().trim().min(1).max(100),pollingUnitId:z.string().max(100).optional(),category:z.string().trim().min(1).max(100),severity:z.enum(["low","medium","high","critical"]),description:z.string().trim().min(1).max(4000),locationShared:z.boolean().default(false),occurredAt:z.iso.datetime().optional()}).strict();
 export const incidentUpdateSchema = z.object({id:z.uuid(),status:z.enum(["reported","acknowledged","under_review","resolved"]),note:z.string().max(1000).optional()}).strict();
 export const reportSchema = z.object({type:z.enum(["overview","results","polling-units","submissions","incidents","audit","agents","gps","coverage"]),title:z.string().min(1).max(200),category:z.string().max(100).default("Situation summary"),format:z.literal("CSV").default("CSV"),scope:z.literal("National").default("National")}).strict();
+export async function readLimitedBody(req: Request, maxBytes: number) {
+ const length = Number(req.headers.get("content-length") ?? 0);
+ if (!Number.isFinite(length) || length > maxBytes) throw new SecurityError(413,"Request too large");
+ const reader = req.body?.getReader();
+ if (!reader) return new Uint8Array();
+ const chunks: Uint8Array[] = [];
+ let size = 0;
+ while (true) {
+  const {done, value} = await reader.read();
+  if (done) break;
+  size += value.byteLength;
+  if (size > maxBytes) { await reader.cancel(); throw new SecurityError(413,"Request too large"); }
+  chunks.push(value);
+ }
+ const bytes = new Uint8Array(size);
+ let offset = 0;
+ for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+ return bytes;
+}
 export async function parseBody<T>(req: Request, schema: z.ZodType<T>) {
- const length=Number(req.headers.get("content-length")??0);
- if(length>65536) throw new SecurityError(413,"Request too large");
- const text=await req.text();
- if(Buffer.byteLength(text,"utf8")>65536) throw new SecurityError(413,"Request too large");
- let raw:unknown; try {raw=JSON.parse(text);} catch {raw=null;}
+ const bytes = await readLimitedBody(req, 65536);
+ let raw:unknown; try {raw=JSON.parse(new TextDecoder().decode(bytes));} catch {raw=null;}
  const parsed = schema.safeParse(raw);
  if (!parsed.success) throw new SecurityError(400,"Invalid request");
  return parsed.data;

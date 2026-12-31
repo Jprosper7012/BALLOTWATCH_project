@@ -4,6 +4,7 @@ import { SecurityError } from "../../auth-security/policy";
 import { db } from "@/db";
 import * as s from "@/db/schema";
 import { ensureSeeded } from "@/lib/seed";
+import { getElectionPreference } from "@/lib/election";
 
 export type Dataset = {
   roles: (typeof s.roles.$inferSelect)[];
@@ -56,11 +57,37 @@ export async function getDataset(): Promise<Dataset> {
     db.select().from(s.aggregationSnapshots), db.select().from(s.generatedReports),
     db.select().from(s.settings),
   ]);
-  return scopedDataset({
+  const data: Dataset = {
     roles, users, elections, parties, candidates, states, lgas, wards, pollingUnits,
     assignments, submissions, entries, documents, ocrs, verifications, corrections, correctionEvents, gps, incidents,
     incidentUpdates, notifications, syncQueue, auditLogs, snapshots, reports, settings,
-  },p);
+  };
+  const { selectedElectionId } = await getElectionPreference();
+  const submissionsForElection = data.submissions.filter(row => row.electionId === selectedElectionId);
+  const submissionIds = new Set(submissionsForElection.map(row => row.id));
+  const incidentsForElection = data.incidents.filter(row => row.electionId === selectedElectionId && selectedElectionId !== null);
+  const incidentIds = new Set(incidentsForElection.map(row => row.id));
+  const correctionsForElection = data.corrections.filter(row => submissionIds.has(row.originalSubmissionId));
+  const correctionIds = new Set(correctionsForElection.map(row => row.id));
+  const clientIds = new Set([...submissionsForElection.map(row => row.clientId), ...incidentsForElection.map(row => row.clientId)].filter(Boolean));
+  return scopedDataset({
+    ...data,
+    candidates: data.candidates.filter(row => row.electionId === selectedElectionId),
+    assignments: data.assignments.filter(row => row.electionId === selectedElectionId),
+    submissions: submissionsForElection,
+    entries: data.entries.filter(row => submissionIds.has(row.submissionId)),
+    documents: data.documents.filter(row => submissionIds.has(row.submissionId)),
+    ocrs: data.ocrs.filter(row => submissionIds.has(row.submissionId)),
+    verifications: data.verifications.filter(row => submissionIds.has(row.submissionId)),
+    corrections: correctionsForElection,
+    correctionEvents: data.correctionEvents.filter(row => correctionIds.has(row.correctionId)),
+    gps: data.gps.filter(row => row.submissionId !== null && submissionIds.has(row.submissionId)),
+    incidents: incidentsForElection,
+    incidentUpdates: data.incidentUpdates.filter(row => incidentIds.has(row.incidentId)),
+    syncQueue: data.syncQueue.filter(row => clientIds.has(row.clientId)),
+    snapshots: data.snapshots.filter(row => row.electionId === selectedElectionId),
+    reports: data.reports.filter(row => row.electionId === selectedElectionId && selectedElectionId !== null),
+  }, p);
 }
 
 export { STATUS_LABELS, STATUS_TONES, APPROVED, fmt, pct, fmtDate, timeAgo } from "@/lib/format";

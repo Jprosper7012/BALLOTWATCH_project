@@ -16,10 +16,10 @@ test("password and authenticator sign in and sign out",async({page})=>{
  await page.goto("/login");
  await page.getByLabel("Email").fill(email!);
  await page.getByLabel("Password").fill(password!);
- await page.getByRole("button",{name:"Continue"}).click();
+ await page.getByRole("button",{name:"Sign in"}).click();
  await page.getByLabel("Authenticator or recovery code").fill(generateSync({secret:secret!}));
- await page.getByRole("button",{name:"Verify"}).click();
- await expect(page).toHaveURL(/\/$/);
+ await page.getByRole("button",{name:"Verify code"}).click();
+ await expect(page).toHaveURL(/\/overview$/);
  await page.goto("/overview");
  await page.getByRole("button",{name:"Sign out"}).click();
  await expect(page).toHaveURL(/\/login$/);

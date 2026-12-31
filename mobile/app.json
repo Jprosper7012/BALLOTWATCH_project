@@ -14,15 +14,36 @@
     },
     "android": {
       "package": "org.ballotwatch.field",
-      "permissions": ["CAMERA", "ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"],
-      "adaptiveIcon": { "backgroundColor": "#0d342b" }
+      "permissions": [
+        "CAMERA",
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION"
+      ],
+      "adaptiveIcon": {
+        "backgroundColor": "#17110e"
+      }
     },
     "orientation": "portrait",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
     "plugins": [
-      ["expo-camera", { "cameraPermission": "Allow BallotWatch to capture result sheets." }],
-      ["expo-location", { "locationWhenInUsePermission": "Allow BallotWatch to record the polling location." }],
-      ["expo-sqlite", { "useSQLCipher": true }],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow BallotWatch to capture result sheets."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Allow BallotWatch to record the polling location."
+        }
+      ],
+      [
+        "expo-sqlite",
+        {
+          "useSQLCipher": true
+        }
+      ],
       "expo-secure-store"
     ]
   }

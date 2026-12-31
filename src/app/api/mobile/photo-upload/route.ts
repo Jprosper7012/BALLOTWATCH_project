@@ -15,7 +15,7 @@ export async function POST(req: Request) {
   try {
     const upload = await createResultSheetUpload(agent.id, unitId);
     return Response.json(upload, { headers: { "Cache-Control": "no-store" } });
-  } catch {
+  } catch (error) {
     console.error("Mobile upload URL creation failed", error);
     return Response.json({ error: "Photo upload is not configured." }, { status: 503 });
   }

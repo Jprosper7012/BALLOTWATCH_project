@@ -7,7 +7,6 @@ import { Icon } from "@/components/icons";
 
 export const dynamic = "force-dynamic";
 
-const LAYOUT: Record<string, { x: number; y: number }> = { LA: { x: 235, y: 215 }, KN: { x: 615, y: 165 }, RI: { x: 320, y: 480 }, FC: { x: 640, y: 390 } };
 
 export default async function GeospatialPage() {
   const d = await getDataset();
@@ -15,23 +14,30 @@ export default async function GeospatialPage() {
   const statuses = gpsSummary(d);
   const points: GeoPoint[] = d.pollingUnits.map((p) => {
     const st = d.states.find((x) => x.id === p.stateId)!;
-    const base = LAYOUT[p.stateId];
-    const sub = d.submissions.find((x) => x.pollingUnitId === p.id);
+
+    const sub = d.submissions.filter((x) => x.pollingUnitId === p.id).sort((a, b) => b.submittedAt.getTime() - a.submittedAt.getTime())[0];
     return {
       id: p.id, name: p.name, code: p.code,
-      x: base.x + (p.longitude - (st.longitude ?? 0)) * 3200,
-      y: base.y - (p.latitude - (st.latitude ?? 0)) * 3200,
+      x: 110 + (p.longitude - 2.5) * 60,
+      y: 25 + (14.5 - p.latitude) * 60,
       state: st.name, lga: d.lgas.find((x) => x.id === p.lgaId)?.name ?? "",
+      ward: d.wards.find((x) => x.id === p.wardId)?.name ?? "",
       status: sub?.status ?? "none",
       gps: d.gps.find((g) => g.submissionId === sub?.id)?.verificationStatus ?? null,
       incidents: d.incidents.filter((i) => i.pollingUnitId === p.id).length,
       lat: p.latitude, lon: p.longitude,
     };
   });
-  const clusters: GeoCluster[] = collationBy(d, "state").map((r) => ({
-    id: r.id, name: r.name, ...LAYOUT[r.id], coverage: r.coverage, reported: r.reporting, total: r.totalPUs,
-    incidents: d.incidents.filter((i) => d.pollingUnits.find((p) => p.id === i.pollingUnitId)?.stateId === r.id).length,
-  }));
+  const clusters: GeoCluster[] = collationBy(d, "state").filter(r => points.some(p => p.state === r.name)).map((r) => {
+    const members = points.filter(p => p.state === r.name);
+    return {
+      id: r.id, name: r.name,
+      x: members.reduce((sum, p) => sum + p.x, 0) / members.length,
+      y: members.reduce((sum, p) => sum + p.y, 0) / members.length,
+      coverage: r.coverage, reported: r.reporting, total: r.totalPUs,
+      incidents: d.incidents.filter((i) => d.pollingUnits.find((p) => p.id === i.pollingUnitId)?.stateId === r.id).length,
+    };
+  });
 
   return (
     <>

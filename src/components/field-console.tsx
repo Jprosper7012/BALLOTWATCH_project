@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Badge, Note } from "@/components/ui";
 import { Icon } from "@/components/icons";
@@ -14,11 +14,12 @@ type Unit = {
   state: string;
   lat: number;
   lon: number;
+  electionIds: string[];
 };
 
 type Agent = { id: string; name: string };
 type Queued = { clientId: string; kind: "result" | "incident"; payload: Record<string, unknown>; createdAt: string; status: "pending" | "synced" | "error"; message?: string; label: string };
-type SyncResponse = Record<string, unknown> & { reference?: string; duplicate?: boolean };
+type SyncResponse = Record<string, unknown> & { id?: string; reference?: string; duplicate?: boolean };
 
 class SyncRequestError extends Error {
   constructor(message: string, public status: number, public code: string | null, public reference: string | null, public retryable: boolean) {
@@ -61,16 +62,6 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-type Queued = {
-  clientId: string;
-  kind: "result" | "incident";
-  payload: Record<string, unknown>;
-  createdAt: string;
-  status: "pending" | "synced" | "error";
-  message?: string;
-  label: string;
-};
-
 type GpsPermissionStatus =
   | "unknown"
   | "granted"
@@ -90,6 +81,7 @@ const CATEGORIES = [
 ];
 
 const KEY = "ballotwatch_offline_queue_v1";
+const DURABLE_QUEUE = process.env.NODE_ENV !== "production";
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
 const ALLOWED_FILE_TYPES = [
   "image/jpeg",
@@ -99,10 +91,16 @@ const ALLOWED_FILE_TYPES = [
 
 export function FieldConsole({
   units,
+  elections,
+  selectedElectionId,
+  unrestricted,
   agents,
   parties,
 }: {
   units: Unit[];
+  elections: { id: string; title: string; active: boolean }[];
+  selectedElectionId: string | null;
+  unrestricted: boolean;
   agents: Agent[];
   parties: { id: string; abbreviation: string }[];
 }) {
@@ -110,19 +108,25 @@ export function FieldConsole({
 
   const [tab, setTab] = useState<"result" | "incident">("result");
   const [online, setOnline] = useState(true);
+  const syncOnReconnect = useRef<() => Promise<void>>(async () => {});
   const [queue, setQueue] = useState<Queued[]>([]);
   const [toast, setToast] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const [unitId, setUnitId] = useState(units[0]?.id ?? "");
+  const electionId = selectedElectionId;
+  const election = elections.find(e => e.id === electionId);
+  const availableUnits = units.filter(u => unrestricted || (electionId !== null && u.electionIds.includes(electionId)));
+  const [unitId, setUnitId] = useState(availableUnits[0]?.id ?? "");
 
   const [votes, setVotes] = useState<Record<string, string>>({});
   const [accreditation, setAccreditation] = useState("");
+  const [declaredValid, setDeclaredValid] = useState("");
   const [rejected, setRejected] = useState("0");
   const [observations, setObservations] = useState("");
 
   const [documentFile, setDocumentFile] = useState<File | null>(null);
   const [documentStatus, setDocumentStatus] = useState("");
+  const [pendingDocumentId, setPendingDocumentId] = useState<string | null>(null);
 
   const [gps, setGps] = useState<{
     lat: number;
@@ -145,7 +149,7 @@ const storageKey = agents[0]?.id
 useEffect(() => {
   const timeout = window.setTimeout(() => {
     try {
-      const stored = storageKey
+      const stored = DURABLE_QUEUE && storageKey
         ? JSON.parse(localStorage.getItem(storageKey) ?? "[]")
         : [];
 
@@ -161,24 +165,30 @@ useEffect(() => {
 const persist = (q: Queued[]) => {
   if (!storageKey) {
     setToast("Sign in before saving the local queue.");
-    return;
+    return false;
   }
 
   const normalized = normalizeQueue(q);
   setQueue(normalized);
-
+  if (!DURABLE_QUEUE) return true;
   try {
     localStorage.setItem(storageKey, JSON.stringify(normalized));
+    return true;
   } catch {
-    setToast("The browser could not save the local queue. Keep this page open and try again.");
+    setToast("Browser storage failed. The queue is only held in memory; keep this page open.");
+    return false;
   }
 };
-  const unit = units.find((u) => u.id === unitId) ?? units[0];
+  const unit = availableUnits.find((u) => u.id === unitId) ?? availableUnits[0];
 
   const total = Object.values(votes).reduce(
     (a, b) => a + (Number(b) || 0),
     0
   );
+
+  const isCount = (value: string) => value !== "" && Number.isSafeInteger(Number(value)) && Number(value) >= 0 && Number(value) <= 10000000;
+  const validResult = isCount(accreditation) && isCount(declaredValid) && isCount(rejected)
+    && Object.values(votes).every(value => value === "" || isCount(value)) && Number.isSafeInteger(total);
 
   const captureGps = () => {
     if (!navigator.geolocation) {
@@ -269,13 +279,13 @@ const persist = (q: Queued[]) => {
   status: "pending" as const,
   payload: {
     clientId,
-    pollingUnitId: unitId,
+    electionId,
+    pollingUnitId: unit?.id ?? unitId,
     votes: Object.fromEntries(
       parties.map((p) => [p.id, Number(votes[p.id] ?? 0) || 0])
     ),
-    totalValidVotes: total,
-    accreditation:
-      Number(accreditation) || total + (Number(rejected) || 0),
+    totalValidVotes: Number(declaredValid),
+    accreditation: Number(accreditation),
     rejectedVotes: Number(rejected) || 0,
     observations,
     documentAttached: false,
@@ -288,16 +298,21 @@ const persist = (q: Queued[]) => {
   },
 };
 
+  };
+
   const buildIncident = (): Queued => {
     const clientId = `incident-${crypto.randomUUID()}`;
     return { clientId, kind: "incident" as const, label: `${category} · ${unit.code}`, createdAt: new Date().toISOString(), status: "pending" as const,
       payload: {
         clientId,
-        pollingUnitId: unitId,
+        electionId,
+        pollingUnitId: unit?.id ?? unitId,
         category,
         severity,
         description,
         locationShared,
+        latitude: locationShared ? gps?.lat : undefined,
+        longitude: locationShared ? gps?.lon : undefined,
         capturedOffline: !online,
         occurredAt: new Date().toISOString(),
       },
@@ -398,6 +413,25 @@ const persist = (q: Queued[]) => {
     return data;
   };
 
+  const retryDocument = async () => {
+    if (!pendingDocumentId || !documentFile) return;
+    setBusy(true);
+    try {
+      await uploadDocument(documentFile, pendingDocumentId);
+      setPendingDocumentId(null);
+      setDocumentFile(null);
+      setDocumentStatus("Uploaded successfully");
+      setToast("Document uploaded to the existing submission.");
+      const input = document.getElementById("ec8a-document") as HTMLInputElement | null;
+      if (input) input.value = "";
+      router.refresh();
+    } catch (error) {
+      setToast(`Document upload failed: ${errorMessage(error)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const submitNow = async (item: Queued) => {
     if (item.kind === "result" && documentFile && !online) {
       setToast(
@@ -439,8 +473,9 @@ try {
       if (input) input.value = "";
     } catch (error) {
       setDocumentStatus("Upload failed · retry required");
+      setPendingDocumentId(data.id);
       setToast(
-        `Result ${data.reference ?? "acknowledged"} was submitted, but the document upload failed: ${errorMessage(error)}. Retry the document upload separately.`
+        `Result ${data.reference ?? "acknowledged"} was submitted, but the document upload failed: ${errorMessage(error)}. Use Retry document upload below.`
       );
     }
   } else {
@@ -458,15 +493,14 @@ try {
     ...queue.filter((queued) => queued.clientId !== item.clientId),
   ]);
 
-  setToast(`Transmission failed, saved locally: ${message}`);
-}
-    } finally {
+  setToast(`Transmission failed. The report remains in this page’s queue: ${message}`);
+} finally {
       setBusy(false);
     }
   };
   const saveOffline = (item: Queued) => {
-    persist([item, ...queue.filter((queued) => queued.clientId !== item.clientId)]);
-    setToast("Saved to local browser queue (not encrypted). Distinct from a transmitted alert until sync acknowledgement.");
+    const saved = persist([item, ...queue.filter((queued) => queued.clientId !== item.clientId)]);
+    if (saved) setToast(DURABLE_QUEUE ? "Queued in browser storage. Sync is required for server acknowledgement." : "Queued in memory only. Keep this page open until sync is acknowledged.");
   };
   const syncAll = async () => {
     setBusy(true);
@@ -496,11 +530,46 @@ try {
     }
   };
 
-  if (!unit) {
+  useEffect(() => {
+    if (DURABLE_QUEUE || !queue.some(q => q.status !== "synced")) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    const confirmNavigation = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const link = target.closest("a[href]") as HTMLAnchorElement | null;
+      if (!link || link.target === "_blank" || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      if (link.href === window.location.href) return;
+      if (!window.confirm("Unsent reports are held in memory. Leave this page and discard them?")) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    window.addEventListener("beforeunload", warn);
+    document.addEventListener("click", confirmNavigation, true);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      document.removeEventListener("click", confirmNavigation, true);
+    };
+  }, [queue]);
+  useEffect(() => { syncOnReconnect.current = syncAll; });
+  useEffect(() => {
+    const connected = () => { setOnline(true); void syncOnReconnect.current(); };
+    const disconnected = () => setOnline(false);
+    const initial = window.setTimeout(() => setOnline(navigator.onLine), 0);
+    window.addEventListener("online", connected);
+    window.addEventListener("offline", disconnected);
+    return () => {
+      window.clearTimeout(initial);
+      window.removeEventListener("online", connected);
+      window.removeEventListener("offline", disconnected);
+    };
+  }, []);
+
+  if (!unit || !electionId) {
     return (
       <div className="card card-pad">
         <Note tone="warn">
-          No polling units are currently available.
+          No polling units are assigned for the selected election. Choose another election or contact your coordinator.
         </Note>
       </div>
     );
@@ -518,25 +587,7 @@ try {
               </div>
             </div>
 
-            <button
-              onClick={() => setOnline(!online)}
-              className={`btn btn-sm ${
-                online
-                  ? "!border-[var(--accent)] !text-[var(--accent)]"
-                  : "!border-[var(--amber)] !text-[var(--amber)]"
-              }`}
-            >
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  online
-                    ? "bg-[var(--accent)]"
-                    : "bg-[var(--amber)]"
-                }`}
-              />
-              {online
-                ? "Connectivity: online (simulated)"
-                : "Connectivity: offline"}
-            </button>
+            <Badge tone={online ? "good" : "warn"} dot>{online ? "Browser online" : "Browser offline"}</Badge>
           </div>
 
           <div className="flex gap-1 px-5 pt-4 border-b border-[var(--line)]">
@@ -558,48 +609,18 @@ try {
           </div>
 
           <div className="card-pad space-y-5">
+            {!DURABLE_QUEUE && <Note tone="warn">Unsent reports are held in memory only. Keep this page open until they sync. Closing or reloading the page can discard them. Use the secured mobile app for durable offline collection.</Note>}
             {toast && (
-              <div className="note note-accent text-[11.5px]">
+              <div role="status" className="note note-accent text-[11.5px]">
                 {toast}
               </div>
             )}
 
+            <div className="help">Reporting for <strong>{election?.title ?? "selected election"}</strong>. Change the election using the context selector above.</div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div><label className="field-label">Assigned polling unit</label><select className="select" value={unitId} onChange={(e) => { setUnitId(e.target.value); setGps(null); }}>{units.map((u) => <option key={u.id} value={u.id}>{u.name} · {u.code}</option>)}</select><div className="help mt-1.5">{unit.state} / {unit.lga} · registered {unit.lat.toFixed(4)}, {unit.lon.toFixed(4)}</div></div>
+              <div><label htmlFor="field-unit" className="field-label">Assigned polling unit</label><select id="field-unit" className="select" value={unit?.id ?? ""} onChange={(e) => { setUnitId(e.target.value); setGps(null); }}>{availableUnits.map((u) => <option key={u.id} value={u.id}>{u.name} · {u.code}</option>)}</select><div className="help mt-1.5">{unit.state} / {unit.lga} · registered {unit.lat.toFixed(4)}, {unit.lon.toFixed(4)}</div></div>
               <div><label className="field-label">Reporting account</label><div className="help">{agents[0]?.name ?? "Authenticated account"}</div></div>
             </div>
-            {tab === "result" ? <>
-              <div><div className="eyebrow mb-3">Party / candidate result figures</div><div className="grid grid-cols-2 sm:grid-cols-4 gap-3">{parties.map((p) => <div key={p.id}><label className="field-label">{p.abbreviation} votes</label><input className="input tnum" type="number" min="0" value={votes[p.id] ?? ""} placeholder="0" onChange={(e) => setVotes((v) => ({ ...v, [p.id]: e.target.value }))} /></div>)}</div><div className="text-[11px] text-[var(--muted)] mt-2">Party totals: <strong className="tnum text-[var(--ink)]">{total.toLocaleString()}</strong> — validated against declared valid votes on receipt.</div></div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4"><div><label className="field-label">Accreditation figure</label><input className="input tnum" type="number" min="0" value={accreditation} onChange={(e) => setAccreditation(e.target.value)} placeholder="Auto-derived if blank" /></div><div><label className="field-label">Rejected votes</label><input className="input tnum" type="number" min="0" value={rejected} onChange={(e) => setRejected(e.target.value)} /></div></div>
-              <div><label className="field-label">Observations</label><textarea className="input min-h-[70px]" placeholder="Polling conditions, materials, procedural notes…" value={observations} onChange={(e) => setObservations(e.target.value)} /></div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button onClick={() => setDocCaptured(!docCaptured)} className={`btn justify-between ${docCaptured ? "!border-[var(--accent)] !text-[var(--accent)]" : ""}`}><span className="flex items-center gap-2"><Icon name="submissions" size={14} />Result sheet (EC8A)</span><Badge tone={docCaptured ? "good" : "neutral"}>{docCaptured ? "Captured" : "Not captured"}</Badge></button>
-                <button onClick={captureGps} className={`btn justify-between ${gps ? "!border-[var(--accent)] !text-[var(--accent)]" : ""}`}><span className="flex items-center gap-2"><Icon name="units" size={14} />Capture GPS</span><Badge tone={gps ? "good" : "neutral"}>{gps ? `±${gps.accuracy} m` : "No location"}</Badge></button>
-              </div>
-
-              <div>
-                <label className="field-label">
-                  Reporting agent
-                </label>
-
-                <select
-                  className="select"
-                  value={agentId}
-                  onChange={(e) => setAgentId(e.target.value)}
-                >
-                  {agents.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
-
-                <div className="help mt-1.5">
-                  Assignment scope must be enforced server-side.
-                </div>
-              </div>
-            </div>
-
             {tab === "result" ? (
               <>
                 <div>
@@ -636,7 +657,7 @@ try {
                     <strong className="tnum text-[var(--ink)]">
                       {total.toLocaleString()}
                     </strong>{" "}
-                    — validated against declared valid votes on receipt.
+                    — compared with the declared valid votes on review.
                   </div>
                 </div>
 
@@ -654,7 +675,7 @@ try {
                       onChange={(e) =>
                         setAccreditation(e.target.value)
                       }
-                      placeholder="Auto-derived if blank"
+                      placeholder="Enter figure on result sheet"
                     />
                   </div>
 
@@ -675,6 +696,11 @@ try {
                   </div>
                 </div>
 
+                <div>
+                  <label htmlFor="declared-valid" className="field-label">Declared valid votes</label>
+                  <input id="declared-valid" className="input tnum" type="number" min="0" max="10000000" step="1" value={declaredValid} onChange={e => setDeclaredValid(e.target.value)} placeholder="Enter figure on result sheet" />
+                  {declaredValid !== "" && Number(declaredValid) !== total && <p className="help text-[var(--amber)] mt-1">Party totals differ from the declared figure. The discrepancy will require review.</p>}
+                </div>
                 <div>
                   <label className="field-label">
                     Observations
@@ -702,7 +728,7 @@ try {
                       type="file"
                       accept="image/jpeg,image/png,application/pdf"
                       onChange={handleDocumentChange}
-                      disabled={busy}
+                      disabled={busy || Boolean(pendingDocumentId)}
                     />
 
                     <div className="text-[10.5px] text-[var(--muted)]">
@@ -769,7 +795,7 @@ try {
                 <div className="flex flex-wrap gap-2 pt-1">
                   <button
                     className="btn btn-primary"
-                    disabled={busy}
+                    disabled={busy || !validResult || Boolean(pendingDocumentId)}
                     onClick={() => {
                       const item = buildResult();
 
@@ -790,13 +816,14 @@ try {
 
                   <button
                     className="btn"
-                    disabled={busy || Boolean(documentFile)}
+                    disabled={busy || Boolean(documentFile) || !validResult || Boolean(pendingDocumentId)}
                     onClick={() => saveOffline(buildResult())}
                   >
                     Queue for later sync
                   </button>
                 </div>
 
+                {pendingDocumentId && <button className="btn btn-primary" disabled={busy || !online} onClick={retryDocument}>Retry document upload</button>}
                 {documentFile && (
                   <Note tone="warn">
                     The selected document is not included in the offline
@@ -861,13 +888,15 @@ try {
                       setLocationShared(e.target.checked)
                     }
                   />
-                  Voluntarily share reporting location for safety follow-up
+                  Voluntarily share captured reporting location for safety follow-up
                 </label>
+
+                {locationShared && <button className="btn" onClick={captureGps}>{gps ? "Refresh location" : "Capture location"}</button>}
 
                 <div className="flex flex-wrap gap-2">
                   <button
                     className="btn btn-primary"
-                    disabled={busy}
+                    disabled={busy || !description.trim() || (locationShared && !gps)}
                     onClick={() => {
                       const item = buildIncident();
                       online ? submitNow(item) : saveOffline(item);
@@ -879,7 +908,7 @@ try {
 
                   <button
                     className="btn"
-                    disabled={busy}
+                    disabled={busy || !description.trim() || (locationShared && !gps)}
                     onClick={() => saveOffline(buildIncident())}
                   >
                     Queue incident locally
@@ -899,16 +928,16 @@ try {
 
       <div className="xl:col-span-2 space-y-4">
         <div className="card">
-          <div className="card-head"><div><div className="card-title">Synchronisation queue</div><div className="card-sub">Local browser storage · unique submission IDs</div></div><Badge tone={queue.filter((q) => q.status !== "synced").length ? "warn" : "good"}>{queue.filter((q) => q.status !== "synced").length} pending</Badge></div>
+          <div className="card-head"><div><div className="card-title">Synchronisation queue</div><div className="card-sub">{DURABLE_QUEUE ? "Local browser storage" : "Memory only"} · unique submission IDs</div></div><Badge tone={queue.filter((q) => q.status !== "synced").length ? "warn" : "good"}>{queue.filter((q) => q.status !== "synced").length} pending</Badge></div>
           <div className="card-pad">
             <button className="btn btn-primary w-full mb-3" onClick={syncAll} disabled={busy || !online || queue.filter((q) => q.status !== "synced").length === 0}><Icon name="check" size={14} />Sync pending submissions</button>
             {queue.length === 0 && <div className="text-[11.5px] text-[var(--muted)] text-center py-5">Queue empty. Offline entries will appear here.</div>}
             <div className="space-y-2 max-h-[330px] overflow-y-auto scroll-thin">{queue.map((q) => <div key={q.clientId} className="border border-[var(--line)] rounded-md p-3"><div className="flex items-center justify-between gap-2"><span className="text-[11.5px] font-semibold truncate">{q.label}</span><Badge tone={q.status === "synced" ? "good" : q.status === "error" ? "bad" : "warn"}>{q.status}</Badge></div><div className="mono text-[9.5px] text-[var(--muted)] mt-1.5 truncate">{q.clientId}</div><div className="text-[10.5px] text-[var(--ink-2)] mt-1">{q.message ?? (q.status === "pending" ? "Locally saved · not yet transmitted" : "")}</div>{q.status === "error" && <button className="btn btn-sm mt-2" onClick={() => persist(queue.filter((queued) => queued.clientId !== q.clientId))}>Discard queued item</button>}</div>)}</div>
-            {queue.length > 0 && <button className="btn btn-sm w-full mt-3" onClick={() => persist([])}>Clear local queue</button>}
+            {queue.length > 0 && <button className="btn btn-sm w-full mt-3" onClick={() => { if (window.confirm("Discard all queued reports? Unsent reports cannot be recovered.")) persist([]); }}>Clear local queue</button>}
           </div>
         </div>
-        <div className="card card-pad"><div className="eyebrow mb-3">Offline-first architecture</div><div className="space-y-2.5 text-[11.5px] text-[var(--ink-2)]">{["Local browser queue (not encrypted at rest)", "Assigned polling unit directory cached in the page", "Unique client IDs and canonical payload fingerprints", "Idempotent retries with explicit conflict responses", "Server acknowledgement recorded before status update", "Manual retry and discard controls for failed items", "Production secure storage and session expiry remain pending"].map((x) => <div key={x} className="flex gap-2"><Icon name="check" size={13} className="text-[var(--accent)] mt-0.5 shrink-0" />{x}</div>)}</div></div>
-        <div className="p-1"><Note>USSD and SMS reporting connect to the same backend but are never treated as equivalent to a verified result sheet.</Note></div>
+        <div className="card card-pad"><div className="eyebrow mb-3">Offline-first architecture</div><div className="space-y-2.5 text-[11.5px] text-[var(--ink-2)]">{[DURABLE_QUEUE ? "Development browser storage is not encrypted at rest" : "Production queue is held in memory only", "Assigned polling unit directory cached in the page", "Unique client IDs and canonical payload fingerprints", "Idempotent retries with explicit conflict responses", "Server acknowledgement recorded before status update", "Manual retry and discard controls for failed items", "Use the mobile app for durable offline storage"].map((x) => <div key={x} className="flex gap-2"><Icon name="check" size={13} className="text-[var(--accent)] mt-0.5 shrink-0" />{x}</div>)}</div></div>
+        <div className="p-1"><Note>USSD and SMS gateway integration is coming soon. Results received through any channel require independent review.</Note></div>
       </div>
     </div>
   );

@@ -1,21 +1,12 @@
+import { getElectionPreference } from "@/lib/election";
 import { requireExport } from "../../../../auth-security/export-policy";
 import { securityEvents } from "../../../../auth-security/audit-view";
 import { protectedRoute } from "../../../../auth-security/guard";
 import { getDataset, fmt, STATUS_LABELS } from "@/lib/data";
 import { collationBy, partyTotals, summary, validationFlags } from "@/lib/analytics";
-import { filterDatasetByScope, type ReportScope } from "@/lib/report-scope";
+import { filterDatasetByScope, isReportScope } from "@/lib/report-scope";
 
 export const dynamic = "force-dynamic";
-
-const VALID_SCOPES: ReportScope[] = [
-  "National",
-  "Lagos",
-  "Kano",
-  "Rivers",
-  "FCT Abuja",
-  "All LGAs",
-  "Open cases",
-];
 
 const cell = (value: unknown) => {
   let text = String(value ?? "");
@@ -28,83 +19,25 @@ const cell = (value: unknown) => {
   return `"${text.replaceAll('"', '""')}"`;
 };
 
-export async function GET(req: Request) {
-try {
+
+const exportRoute = async (req: Request) => {
   const params = new URL(req.url).searchParams;
   const type = params.get("type") ?? "overview";
   const scopeValue = params.get("scope") ?? "National";
-
-  if (!VALID_SCOPES.includes(scopeValue as ReportScope)) {
-    return Response.json(
-      { ok: false, error: "Unknown geographical scope." },
-      { status: 400 },
-    );
+  await requireExport(type);
+  if (!isReportScope(scopeValue)) {
+    return Response.json({ ok: false, error: "Unknown geographical scope." }, { status: 400 });
   }
-
-  const scope = scopeValue as ReportScope;
-
+  const scope = scopeValue;
   if (type === "audit" && scope !== "National") {
-    return Response.json(
-      {
-        ok: false,
-        error:
-          "Audit records cannot be geographically filtered. Select National.",
-      },
-      { status: 400 },
-    );
+    return Response.json({ ok: false, error: "Audit exports require National scope." }, { status: 400 });
   }
-
-  const original = await getDataset();
-  const d = filterDatasetByScope(original, scope);
-  const s = summary(d);
-
-  const puName = (id: string) =>
-    d.pollingUnits.find((p) => p.id === id)?.name ?? id;
-
-  let headers: string[] = [];
-  let rows: (string | number)[][] = [];
-  const filename = `${type}-${scope.toLowerCase().replaceAll(" ", "-")}`;
-
-  switch (type) {
-    case "overview":
-      headers = ["Metric", "Value", "Source / limitation"];
-      rows = [
-        ["Election", "2026 National Collation Simulation", "Simulated demonstration dataset"],
-        ["Generated at", new Date().toISOString(), "Server time"],
-        ["Total polling units", s.totalPUs, "Polling unit directory"],
-        ["Submissions received", s.submissionCount, "result_submissions"],
-        ["Polling units with submissions", s.reportingPUs, "Distinct polling units"],
-        ["Reporting coverage %", s.coverage.toFixed(1), "Reported / registered polling units"],
-        ["Approved for aggregation", s.includedApproved, "Eligible approved records only"],
-        ["Approved submissions withheld", s.withheldApproved, "Duplicate, invalid or incomplete records"],
-        ["Pending verification", s.pending, "Received, processing or awaiting verification"],
-        ["Disputed / rejected", s.disputed, "Retained for audit"],
-        ["Verified valid votes", s.votes, "Deterministic sum of eligible approved entries"],
-        ["Rejected votes", s.rejectedVotes, "Approved records included in collation"],
-        ["Documents ingested", s.documents, "Result sheet images"],
-        ["GPS observations", s.gpsRecords, "Confidential supporting evidence"],
-        ["Open incidents", s.openIncidents, "Aggregated incident statistics"],
-        ["Data source", "Independent agent observations (simulated)", "Not an official INEC result"],
-      ];
-      break;
-
-    case "results": {
-      const p = partyTotals(d);
-      headers = ["Party", "Abbreviation", "Approved votes", "Share %", "Basis"];
-      rows = p.map((x) => [
-        x.name,
-        x.abbreviation,
-        x.votes,
-        x.share.toFixed(2),
-        "Sum of eligible approved entries only",
-      ]);
-      rows.push(["TOTAL", "", s.votes, "100.00", "Deterministic collation"]);
-      break;
-    }
-    }
-
     const original = await getDataset();
+    if (scope.startsWith("state:") && !original.states.some(state => state.id === scope.slice(6))) return Response.json({ ok: false, error: "State is outside the available scope." }, { status: 400 });
     const d = filterDatasetByScope(original, scope);
+    const { selectedElectionId } = await getElectionPreference();
+    const election = original.elections.find(item => item.id === selectedElectionId);
+    const sourceLabel = selectedElectionId === "sim-2026" ? "Simulated independent observations" : "Independent observations";
     const s = summary(d);
 
     const puName = (id: string) =>
@@ -119,12 +52,12 @@ try {
         headers = ["Metric", "Value", "Source / limitation"];
         rows = [
           ["Report scope", scope, "Selected geographical scope"],
-          ["Election", "2026 National Collation Simulation", "Simulated demonstration dataset"],
+          ["Election", election?.title ?? "No active election", "Selected election"],
           ["Generated at", new Date().toISOString(), "Server time"],
           ["Total polling units", s.totalPUs, "Polling unit directory"],
           ["Polling units with submissions", s.reportingPUs, "result_submissions"],
           ["Reporting coverage %", s.coverage.toFixed(1), "Reported / registered polling units"],
-          ["Approved for aggregation", s.approved, "Human-verified records only"],
+          ["Approved for aggregation", s.includedApproved, "Human-verified records only"],
           ["Pending verification", s.pending, "Received, processing or awaiting verification"],
           ["Disputed / rejected", s.disputed, "Retained for audit"],
           ["Verified valid votes", s.votes, "Deterministic sum of approved submissions"],
@@ -132,7 +65,7 @@ try {
           ["Documents ingested", s.documents, "Result sheet images"],
           ["GPS observations", s.gpsRecords, "Supporting evidence; access must be restricted"],
           ["Open incidents", s.openIncidents, "Aggregated incident statistics"],
-          ["Data source", "Independent agent observations (simulated)", "Not an official INEC result"],
+          ["Data source", sourceLabel, "Not an official INEC result"],
         ];
         break;
 
@@ -146,7 +79,7 @@ try {
           x.share.toFixed(2),
           "Sum of approved submissions only",
         ]);
-        rows.push(["TOTAL", "", s.votes, "100.00", "Deterministic collation"]);
+        rows.push(["TOTAL", "", s.votes, s.votes ? "100.00" : "0.00", "Deterministic collation"]);
         break;
       }
 
@@ -215,7 +148,7 @@ try {
           "Timestamp", "Actor", "Action", "Entity", "Entity ID",
           "Detail", "SHA-256 hash",
         ];
-        rows = [...d.auditLogs]
+        rows = (await securityEvents())
           .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
           .map((x) => [
             x.createdAt.toISOString(),
@@ -317,19 +250,8 @@ try {
         "Content-Disposition": `attachment; filename="ballotwatch-${filename}.csv"`,
       },
     });
-  } catch (error) {
-    console.error("CSV export failed:", error);
-
-    return Response.json(
-      {
-        ok: false,
-        error: error instanceof Error ? error.message : "CSV export failed.",
-      },
-      { status: 500 },
-    );
-  }
-}
-
-const readExport=protectedRoute("read",async(req)=>handleRequest(req));
-const auditExport=protectedRoute("audit",async(req)=>handleRequest(req));
-export const GET=(req:Request)=>new URL(req.url).searchParams.get("type")==="audit"?auditExport(req):readExport(req);
+};
+export const GET = (req: Request) => {
+  const type = new URL(req.url).searchParams.get("type");
+  return protectedRoute(type === "audit" ? "audit" : type === "agents" ? "agents" : "read", exportRoute)(req);
+};

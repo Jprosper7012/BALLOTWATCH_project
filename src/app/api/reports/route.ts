@@ -1,7 +1,9 @@
-import { desc } from "drizzle-orm";
+import { isReportScope } from "@/lib/report-scope";
+import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { db } from "@/db";
+import { getElectionPreference } from "@/lib/election";
 import { generatedReports } from "@/db/schema";
 import { GET as exportGet } from "@/app/api/export/route";
 
@@ -16,18 +18,8 @@ import { securityAudit } from "../../../../auth-security/security";
 
 export const dynamic = "force-dynamic";
 
-const SCOPES = [
-  "National",
-  "Lagos",
-  "Kano",
-  "Rivers",
-  "FCT Abuja",
-  "All LGAs",
-  "Open cases",
-] as const;
-
 const mergedReportSchema = reportSchema.extend({
-  scope: z.enum(SCOPES).default("National"),
+  scope: z.string().refine(isReportScope, "Invalid report scope").default("National"),
   title: z.string().trim().min(1).max(150),
 });
 
@@ -57,9 +49,12 @@ function countCsvRecords(csv: string) {
 }
 
 export const GET = protectedRoute("report", async (_req, p) => {
+  const { selectedElectionId } = await getElectionPreference();
+  if (!selectedElectionId) return Response.json({ ok: true, reports: [] });
   const rows = await db
     .select()
     .from(generatedReports)
+    .where(eq(generatedReports.electionId, selectedElectionId))
     .orderBy(desc(generatedReports.generatedAt))
     .limit(30);
 
@@ -110,10 +105,13 @@ export const POST = protectedRoute("report", async (req, p) => {
   const csv = await exportResponse.text();
   const rowCount = countCsvRecords(csv);
 
+  const { selectedElectionId } = await getElectionPreference();
+  if (!selectedElectionId) throw new SecurityError(409, "Select an active election first.");
   const row = await db.transaction(async (tx) => {
     const [report] = await tx
       .insert(generatedReports)
       .values({
+        electionId: selectedElectionId,
         title: body.title,
         category: body.category,
         format: body.format,

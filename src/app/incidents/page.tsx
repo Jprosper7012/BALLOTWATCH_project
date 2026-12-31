@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { principal } from "../../../auth-security/security";
 import { getDataset, fmt } from "@/lib/data";
 import { incidentSummary, summary } from "@/lib/analytics";
 import { currentRole } from "@/lib/audit";
@@ -10,6 +11,7 @@ export const dynamic = "force-dynamic";
 
 export default async function IncidentsPage() {
   const d = await getDataset();
+  const user = await principal();
   const role = await currentRole();
   const inc = incidentSummary(d);
   const s = summary(d);
@@ -40,7 +42,7 @@ export default async function IncidentsPage() {
           <div className="mt-5"><Note tone="warn">Individual emergency locations are available only in a restricted safety interface, never as publicly accessible live tracking.</Note></div>
         </Card>
       </div>
-      <IncidentsClient rows={rows} readOnly={role === "auditor" || role === "field_agent"} />
+      <IncidentsClient officerName={user?.name ?? "Authorized officer"} rows={rows} readOnly={role === "auditor" || role === "field_agent"} />
     </>
   );
 }

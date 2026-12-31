@@ -5,7 +5,7 @@ vi.mock("../security",()=>({
  checkOrigin:async()=>{},securityAudit:m.audit
 }));
 vi.mock("@/db",()=>({db:{transaction:async(fn:Function)=>fn({
- select:()=>({from:()=>({where:()=>({for:async()=>[m.sub],then:(resolve:Function)=>resolve([{id:"pu",stateId:"A",lgaId:"B",wardId:"C"}])})})}),
+ select:()=>({from:()=>({where:()=>({limit:()=>({for:async()=>[m.sub],then:(resolve:Function)=>resolve([{id:"pu",stateId:"A",lgaId:"B",wardId:"C"}])})})})}),
  update:m.update
 })}}));
 import { POST } from "../../src/app/api/verification/route";

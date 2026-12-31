@@ -26,7 +26,7 @@ export default async function SubmissionsPage() {
       accreditation: sub.accreditation, valid: sub.totalValidVotes, rejected: sub.rejectedVotes, cast: sub.totalVotesCast,
       votes: Object.fromEntries(entries.map((e) => [e.partyId, e.votes])),
       extracted: Object.fromEntries(entries.map((e) => [e.partyId, e.extractedVotes])),
-      flags: validationFlags(d, sub.id), docName: doc?.fileName ?? null, docQuality: doc?.quality ?? null,
+      flags: validationFlags(d, sub.id), docId: doc?.id ?? null, docName: doc?.fileName ?? null, docQuality: doc?.quality ?? null,
       ocrConfidence: ocr?.confidence ?? null, ocrEngine: ocr?.engine ?? null,
       gps: gps ? { status: gps.verificationStatus, lat: gps.latitude, lon: gps.longitude, accuracy: gps.accuracyM, distance: gps.distanceM } : null,
       observations: sub.observations ?? "",

@@ -16,3 +16,7 @@ const policy: Record<Role, readonly Permission[]> = {
 export function permits(role: string, permission: Permission) {
  return Object.hasOwn(policy, role) && policy[role as Role].includes(permission);
 }
+
+export function permissionsForRole(role: Role): readonly Permission[] {
+ return policy[role];
+}

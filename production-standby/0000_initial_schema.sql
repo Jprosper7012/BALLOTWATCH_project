@@ -116,6 +116,8 @@ CREATE TABLE "gps_observations" (
 CREATE TABLE "incident_reports" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"reference" text NOT NULL,
+	"client_id" text,
+	"election_id" text,
 	"polling_unit_id" text,
 	"agent_id" uuid,
 	"category" text NOT NULL,
@@ -123,6 +125,8 @@ CREATE TABLE "incident_reports" (
 	"description" text NOT NULL,
 	"status" text DEFAULT 'reported' NOT NULL,
 	"location_shared" boolean DEFAULT false NOT NULL,
+	"latitude" double precision,
+	"longitude" double precision,
 	"assigned_officer" text,
 	"occurred_at" timestamp with time zone NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -144,6 +148,24 @@ CREATE TABLE "lgas" (
 	"state_id" text NOT NULL,
 	"name" text NOT NULL,
 	"code" text NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "mobile_credentials" (
+	"user_id" uuid PRIMARY KEY NOT NULL,
+	"password_hash" text NOT NULL,
+	"mfa_secret_enc" text NOT NULL,
+	"failed_attempts" integer DEFAULT 0 NOT NULL,
+	"last_totp_step" integer DEFAULT -1 NOT NULL,
+	"locked_until" timestamp with time zone,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "mobile_sessions" (
+	"token_hash" text PRIMARY KEY NOT NULL,
+	"user_id" uuid NOT NULL,
+	"expires_at" timestamp with time zone NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"revoked_at" timestamp with time zone
 );
 --> statement-breakpoint
 CREATE TABLE "notifications" (
@@ -281,8 +303,9 @@ CREATE TABLE "users" (
 	"role_id" text DEFAULT 'field_agent' NOT NULL,
 	"state_id" text,
 	"lga_id" text,
+	"ward_id" text,
 	"status" text DEFAULT 'active' NOT NULL,
-	"mfa_enabled" boolean DEFAULT true NOT NULL,
+	"mfa_enabled" boolean DEFAULT false NOT NULL,
 	"device_id" text,
 	"last_login" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
@@ -307,6 +330,8 @@ CREATE TABLE "wards" (
 	"code" text NOT NULL
 );
 --> statement-breakpoint
+ALTER TABLE "mobile_credentials" ADD CONSTRAINT "mobile_credentials_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "mobile_sessions" ADD CONSTRAINT "mobile_sessions_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "assignment_user_idx" ON "agent_assignments" USING btree ("user_id");--> statement-breakpoint
 CREATE INDEX "correction_event_correction_idx" ON "correction_events" USING btree ("correction_id");--> statement-breakpoint
 CREATE INDEX "correction_event_submission_idx" ON "correction_events" USING btree ("submission_id");--> statement-breakpoint
@@ -316,6 +341,7 @@ CREATE INDEX "correction_previous_idx" ON "correction_records" USING btree ("pre
 CREATE INDEX "correction_submission_idx" ON "correction_records" USING btree ("submission_id");--> statement-breakpoint
 CREATE INDEX "correction_status_idx" ON "correction_records" USING btree ("status");--> statement-breakpoint
 CREATE INDEX "incident_status_idx" ON "incident_reports" USING btree ("status");--> statement-breakpoint
+CREATE UNIQUE INDEX "incident_reports_client_id_idx" ON "incident_reports" USING btree ("client_id");--> statement-breakpoint
 CREATE INDEX "pu_ward_idx" ON "polling_units" USING btree ("ward_id");--> statement-breakpoint
 CREATE INDEX "pu_lga_idx" ON "polling_units" USING btree ("lga_id");--> statement-breakpoint
 CREATE INDEX "entry_sub_idx" ON "result_entries" USING btree ("submission_id");--> statement-breakpoint

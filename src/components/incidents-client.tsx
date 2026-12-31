@@ -18,7 +18,7 @@ const NEXT: Record<string, { key: string; label: string }[]> = {
   resolved: [],
 };
 
-export function IncidentsClient({ rows, readOnly }: { rows: IncidentRow[]; readOnly: boolean }) {
+export function IncidentsClient({ rows, readOnly, officerName }: { rows: IncidentRow[]; readOnly: boolean; officerName: string }) {
   const router = useRouter();
   const [tab, setTab] = useState("open");
   const [selected, setSelected] = useState<string | null>(rows[0]?.id ?? null);
@@ -29,25 +29,30 @@ export function IncidentsClient({ rows, readOnly }: { rows: IncidentRow[]; readO
   const detail = items.find((i) => i.id === selected);
   const update = async (id: string, status: string) => {
     setBusy(true);
-    const res = await fetch("/api/incidents", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, status, note: `Status advanced to ${status.replaceAll("_", " ")} after human assessment.` }) });
-    const data = await res.json();
-    setBusy(false);
-    if (!res.ok) { setToast(data.error ?? "Update failed"); return; }
-    setToast(`Incident status updated to ${status.replaceAll("_", " ")}. Response history appended.`);
-    setItems((prev) => prev.map((i) => i.id === id ? { ...i, status, officer: "Situation Room Operator", updates: [...i.updates, { actor: "Situation Room Operator", status, note: "Status advanced after human assessment.", date: new Date().toISOString() }] } : i));
-    router.refresh();
+    try {
+      const res = await fetch("/api/incidents", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, status, note: `Status advanced to ${status.replaceAll("_", " ")} after human assessment.` }) });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) { setToast(data?.error ?? "Update failed"); return; }
+      setToast(`Incident status updated to ${status.replaceAll("_", " ")}. Response history appended.`);
+      setItems((prev) => prev.map((i) => i.id === id ? { ...i, status, officer: officerName, updates: [...i.updates, { actor: officerName, status, note: "Status advanced after human assessment.", date: new Date().toISOString() }] } : i));
+      router.refresh();
+    } catch {
+      setToast("Unable to update the incident. Check your connection and try again.");
+    } finally {
+      setBusy(false);
+    }
   };
   const sevTone = (s: string) => s === "critical" ? "bad" : s === "high" ? "warn" : s === "medium" ? "info" : "neutral";
 
   return (
     <>
-      {toast && <div className="mb-4 card card-pad !py-3 text-[12px] text-[var(--accent)] flex items-center justify-between"><span className="flex gap-2 items-center"><Icon name="check" size={15} />{toast}</span><button onClick={() => setToast("")} className="text-[var(--muted)]"><Icon name="close" size={14} /></button></div>}
+      {toast && <div className="mb-4 card card-pad !py-3 text-[12px] text-[var(--accent)] flex items-center justify-between"><span className="flex gap-2 items-center"><Icon name="check" size={15} />{toast}</span><button aria-label="Dismiss message" onClick={() => setToast("")} className="text-[var(--muted)]"><Icon name="close" size={14} /></button></div>}
       {readOnly && <div className="mb-4"><Note tone="warn">Your current role has read-only incident access. Switch to an administrative role to acknowledge or resolve reports.</Note></div>}
       <div className="grid grid-cols-1 xl:grid-cols-5 gap-4">
         <section className="card xl:col-span-3">
-          <div className="card-head flex-wrap"><div><div className="card-title">Incident register</div><div className="card-sub">Offline reports are clearly distinguished from transmitted alerts</div></div><div className="flex rounded-md border border-[var(--line-strong)] overflow-hidden">{["open", "resolved", "all"].map((t) => <button key={t} onClick={() => setTab(t)} className={`px-3 py-[6px] text-[11.5px] font-semibold capitalize ${tab === t ? "bg-[var(--accent)] text-white" : "bg-white"}`}>{t}</button>)}</div></div>
+          <div className="card-head flex-wrap"><div><div className="card-title">Incident register</div><div className="card-sub">Offline reports are clearly distinguished from transmitted alerts</div></div><div className="flex rounded-md border border-[var(--line-strong)] overflow-hidden">{["open", "resolved", "all"].map((t) => <button key={t} onClick={() => setTab(t)} className={`px-3 py-[6px] text-[11.5px] font-semibold capitalize ${tab === t ? "bg-[var(--accent)] text-[#160b05]" : "bg-[var(--surface-raised)]"}`}>{t}</button>)}</div></div>
           <div className="overflow-x-auto scroll-thin max-h-[660px]"><table className="table"><thead><tr><th>Reference</th><th>Category</th><th>Area</th><th>Severity</th><th>Status</th><th>Occurred</th></tr></thead><tbody>
-            {visible.map((i) => <tr key={i.id} className="table-click" onClick={() => setSelected(i.id)}><td className="mono font-semibold text-[var(--ink)]">{i.reference}</td><td>{i.category}</td><td className="text-[11.5px]">{i.lga}<div className="text-[var(--muted)]">{i.state}</div></td><td><Badge tone={sevTone(i.severity)}>{i.severity}</Badge></td><td><Badge tone={i.status === "resolved" ? "good" : i.status === "reported" ? "warn" : "info"} dot>{i.status.replaceAll("_", " ")}</Badge></td><td className="text-[11px] whitespace-nowrap">{new Date(i.occurredAt).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Lagos" })}</td></tr>)}
+            {visible.map((i) => <tr key={i.id} ><td className="mono font-semibold text-[var(--ink)]"><button className="underline text-[var(--accent)]" onClick={() => setSelected(i.id)}>{i.reference}</button></td><td>{i.category}</td><td className="text-[11.5px]">{i.lga}<div className="text-[var(--muted)]">{i.state}</div></td><td><Badge tone={sevTone(i.severity)}>{i.severity}</Badge></td><td><Badge tone={i.status === "resolved" ? "good" : i.status === "reported" ? "warn" : "info"} dot>{i.status.replaceAll("_", " ")}</Badge></td><td className="text-[11px] whitespace-nowrap">{new Date(i.occurredAt).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Africa/Lagos" })}</td></tr>)}
           </tbody></table></div>
         </section>
         <section className="card xl:col-span-2">

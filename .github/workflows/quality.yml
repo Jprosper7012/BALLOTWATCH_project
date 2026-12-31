@@ -1,0 +1,80 @@
+name: Quality checks
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run test:security
+      - run: npm run build
+  mobile:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: bw_security_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d bw_security_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Run isolated API and browser tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:5432/bw_security_test'
+          export BW_SECURITY_KEY="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")"
+          export MOBILE_MFA_ENCRYPTION_KEY="$(node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))")"
+          export BW_APP_ORIGIN='http://127.0.0.1:3100'
+          export BW_TEST_ORIGIN="$BW_APP_ORIGIN" BW_LIVE_TEST=1 BW_RUN_BROWSER=1 BW_SEED_DEMO=0
+          for migration in production-standby/0000_initial_schema.sql auth-security/migrations/001.sql drizzle/0001_mobile_auth.sql drizzle/0002_election_context.sql; do
+            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration"
+          done
+          node node_modules/next/dist/bin/next dev --webpack -H 127.0.0.1 -p 3100 > /tmp/ballotwatch-next.log 2>&1 &
+          app=$!
+          trap 'kill "$app" 2>/dev/null || true' EXIT
+          for i in $(seq 1 120); do
+            if curl -fsS http://127.0.0.1:3100/api/health > /dev/null; then break; fi
+            if ! kill -0 "$app" 2>/dev/null; then cat /tmp/ballotwatch-next.log; exit 1; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:3100/api/health > /dev/null
+          node auth-security/tests/live.mjs
+          node auth-security/verify-audit.mjs

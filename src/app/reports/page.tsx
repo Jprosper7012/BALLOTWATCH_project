@@ -63,6 +63,10 @@ export default async function ReportsPage() {
 
 <ReportsClient
   role={role}
+  states={d.states.map(({ id, name }) => ({ id, name }))}
   reports={reports}
   readOnly={role === "auditor" || role === "field_agent"}
 />
+    </>
+  );
+}
